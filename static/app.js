@@ -64,11 +64,6 @@
 
         <main class="content">
           <div class="container">
-            <div class="alert alert-info" id="updateBanner" hidden>
-              <span id="updateText" class="alert-text"></span>
-              <button class="btn btn-neutral btn-small" id="btnBaixarAtualizacao" data-action="baixar-atualizacao">Baixar e atualizar</button>
-              <button class="btn btn-neutral btn-small" data-action="checar-atualizacao">Verificar agora</button>
-            </div>
             <div class="alert alert-warn" id="warning" hidden></div>
             <div id="screen"></div>
           </div>
@@ -137,7 +132,7 @@
     ]);
   }
 
-  // ------------------------------------------------------------- avisos e atualização
+  // ------------------------------------------------------------- avisos
 
   function renderWarning() {
     const msgs = [];
@@ -145,34 +140,6 @@
     const box = $('warning');
     box.hidden = msgs.length === 0;
     box.innerHTML = msgs.map((m) => `<div>${esc(m)}</div>`).join('');
-  }
-
-  function renderUpdate(data) {
-    const banner = $('updateBanner');
-    if (!data.internet_available || !data.available) {
-      banner.hidden = true;
-      return;
-    }
-    $('updateText').textContent = `A versão ${data.version} está disponível.${data.release_notes ? ' ' + data.release_notes : ''}`;
-    banner.hidden = false;
-  }
-
-  function checkUpdate() {
-    return fetchJSON('/api/update/check', { method: 'POST' }).then(renderUpdate)
-      .catch((err) => flash(err.message, 'error'));
-  }
-
-  function baixarAtualizacao(btn) {
-    btn.disabled = true;
-    btn.textContent = 'Baixando...';
-    fetchJSON('/api/update/download', { method: 'POST' })
-      .then(() => fetchJSON('/api/update/install', { method: 'POST' }))
-      .then(() => { $('updateText').textContent = 'Instalando atualização…'; })
-      .catch((err) => {
-        flash(err.message, 'error');
-        btn.disabled = false;
-        btn.textContent = 'Baixar e atualizar';
-      });
   }
 
   // ------------------------------------------------------------- tela: execuções
@@ -766,8 +733,6 @@
       case 'atualizar':
         refreshExecucoes().catch((e) => flash(e.message, 'error'));
         break;
-      case 'checar-atualizacao': checkUpdate(); break;
-      case 'baixar-atualizacao': baixarAtualizacao(el); break;
       case 'copiar-logs': copiarLogs(); break;
       case 'close-modal': closeModal(); break;
       default: break;
@@ -840,8 +805,6 @@
 
   async function boot() {
     renderScreen(true);
-    // Falha ao verificar atualizações não é mostrada ao usuário.
-    fetchJSON('/api/update').then(renderUpdate).catch(() => {});
     loadSchedule();
     connectWs();
     try {

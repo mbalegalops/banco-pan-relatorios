@@ -16,11 +16,5 @@ logs/
 # Banco de dados de histórico (legado, pré-migração para MongoDB)
 runs.db
 
-# Build/instalador (gerados por build.ps1)
-pw-browsers/
-build/
-dist/
-installer/
-
 # Config local do Claude Code
 .claude/

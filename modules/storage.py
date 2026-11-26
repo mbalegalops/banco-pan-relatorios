@@ -83,14 +83,6 @@ def enviar_relatorio(caminho_local: Path, pasta: str) -> str:
     return chave
 
 
-def baixar_para_local(chave: str, destino: Path) -> Path:
-    """Baixa um objeto do S3 para o caminho local `destino` — usado para
-    abrir o relatório localmente (ex.: no Excel)."""
-    destino.parent.mkdir(parents=True, exist_ok=True)
-    _s3().download_file(S3_BUCKET, chave, str(destino))
-    return destino
-
-
 def obter_bytes(chave: str) -> bytes:
     """Lê um objeto do S3 direto para memória — usado pela rota de download
     do painel web, que serve o arquivo como resposta HTTP sem precisar

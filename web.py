@@ -8,14 +8,10 @@ apresentação."""
 
 import logging
 import os
-import subprocess
 import re
 import threading
-import time
-import webbrowser
 from datetime import datetime
 from pathlib import Path
-from socket import AF_INET, SOCK_STREAM, socket
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -25,7 +21,6 @@ from fastapi.staticfiles import StaticFiles
 import modules.history as history
 import modules.storage as storage
 import modules.scheduler as scheduler_module
-import modules.updater as updater
 from pipeline import TODOS_NOMES, execucao_a_retentar, executar
 from modules.retentativa import planejar
 from modules.browser import SessaoElaw
@@ -113,10 +108,6 @@ class ServerState:
         # mesmo dela terminar) — permite o botão de download de cada
         # relatório aparecer assim que ele fica pronto, sem esperar o fim.
         self.live_downloads: dict[str, str] = {}
-        self.internet_available = False
-        self.internet_error = "Conectividade ainda não verificada."
-        self.release: Optional[updater.Release] = None
-        self.downloaded_installer: Optional[Path] = None
 
 
 state = ServerState()
@@ -254,76 +245,6 @@ def _start_run(
 
 
 # ------------------------------------------------------------------- rotas
-
-def _update_publico() -> dict:
-    with state.lock:
-        release = state.release
-        connected = state.internet_available
-        error = state.internet_error
-    current = updater.local_version()
-    available = bool(release and updater.is_newer(release.version, current))
-    return {"internet_available": connected, "internet_error": error if not connected else None,
-            "current_version": current, "available": available,
-            "version": release.version if available else None,
-            "release_notes": release.release_notes if available else "",
-            "mandatory": release.mandatory if available else False}
-
-
-def _check_update() -> dict:
-    try:
-        release = updater.check()
-    except updater.UpdateError as exc:
-        with state.lock:
-            state.internet_available = False
-            state.internet_error = str(exc)
-            state.release = None
-        return _update_publico()
-    with state.lock:
-        state.internet_available = True
-        state.internet_error = ""
-        state.release = release
-    return _update_publico()
-
-
-@app.get("/api/update")
-def api_update() -> dict:
-    return _update_publico()
-
-
-@app.post("/api/update/check")
-def api_update_check() -> dict:
-    return _check_update()
-
-
-@app.post("/api/update/download")
-def api_update_download() -> dict:
-    with state.lock:
-        release = state.release
-    if not release or not updater.is_newer(release.version, updater.local_version()):
-        raise HTTPException(409, "Não há atualização disponível.")
-    try:
-        installer = updater.download(release)
-    except updater.UpdateError as exc:
-        raise HTTPException(502, str(exc)) from exc
-    with state.lock:
-        state.downloaded_installer = installer
-    return {"ok": True, "version": release.version}
-
-
-@app.post("/api/update/install")
-def api_update_install() -> dict:
-    with state.lock:
-        installer = state.downloaded_installer
-    if not installer or not installer.is_file():
-        raise HTTPException(409, "Baixe a atualização antes de instalar.")
-
-    def install_and_exit() -> None:
-        time.sleep(0.7)
-        subprocess.Popen([str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
-        os._exit(0)
-
-    threading.Thread(target=install_and_exit, daemon=True).start()
-    return {"ok": True}
 
 def iniciar_execucao(
     usuario: Optional[str] = None, modo: str = "retentar", execucao_id: Optional[int] = None,
@@ -718,27 +639,11 @@ def index() -> FileResponse:
 
 # ------------------------------------------------------------------- boot
 
-def _find_free_port() -> int:
-    with socket(AF_INET, SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 def main() -> None:
     import uvicorn
     from dotenv import dotenv_values
 
     global scheduler
-
-    # A consulta ao manifesto de atualizações é opcional. Sua
-    # indisponibilidade não deve impedir a extração dos relatórios.
-    update_state = _check_update()
-    if not update_state["internet_available"]:
-        logger.warning(
-            "Não foi possível consultar atualizações: %s. "
-            "As execuções continuam disponíveis.",
-            update_state["internet_error"],
-        )
 
     try:
         history.init_db()
@@ -753,23 +658,13 @@ def main() -> None:
         except Exception as exc:
             logger.error(f"Erro ao inicializar scheduler: {exc}")
 
-    port = _find_free_port()
-    url = f"http://127.0.0.1:{port}/"
-
-    def open_browser() -> None:
-        time.sleep(0.8)
-        webbrowser.open(url)
-
-    threading.Thread(target=open_browser, daemon=True).start()
-    logger.info(f"Servindo Relatórios · Pan em {url}")
-    # log_config=None: no build windowed do PyInstaller (console=False)
-    # sys.stdout/stderr chegam como None, e o setup de logging padrão do
-    # uvicorn quebra ao chamar `.isatty()` neles (AttributeError dentro de
-    # dictConfig, virando "ValueError: Unable to configure formatter
-    # 'default'"). Sem log_config o uvicorn não mexe no logging - ele
-    # continua saindo pelo `logging.basicConfig` já configurado acima.
+    host = os.environ.get("HOST", "0.0.0.0")
+    port = int(os.environ.get("PORT", "8080"))
+    logger.info(f"Servindo Relatórios · Pan em {host}:{port}")
+    # log_config=None: o uvicorn não mexe no logging; tudo sai pelo
+    # `logging.basicConfig` configurado acima.
     try:
-        uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", log_config=None)
+        uvicorn.run(app, host=host, port=port, log_level="warning", log_config=None)
     finally:
         if scheduler:
             scheduler.stop()
