@@ -81,6 +81,19 @@ class Scheduler:
 
             schedule_id = str(schedule.get("_id", ""))
             cron_expr = schedule.get("cron_expression", "0 8 * * *")
+            if schedule.get("days") is not None and schedule.get("hour") is not None:
+                correto = history.cron_expression(
+                    schedule["hour"], schedule.get("minute", 0), schedule["days"])
+                if correto != cron_expr:
+                    # Agendas gravadas com a conversão numérica antiga
+                    # (deslocada um dia): corrige na carga.
+                    logger.warning(
+                        f"Agenda '{schedule_id}': expressão cron corrigida de '{cron_expr}' para '{correto}'.")
+                    try:
+                        history.corrigir_cron(schedule_id, correto)
+                    except Exception as exc:
+                        logger.error(f"Não foi possível gravar a correção da agenda '{schedule_id}': {exc}")
+                    cron_expr = correto
 
             try:
                 self.scheduler.add_job(

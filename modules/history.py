@@ -209,6 +209,23 @@ def ultima_execucao(excluir_id: Optional[int] = None) -> Optional[dict]:
 
 # ===================================================================== Agendas
 
+# `days` usa 0=segunda..6=domingo (mesma ordem da interface). A expressão
+# cron grava os dias por NOME: o APScheduler 3 numera day_of_week com
+# 0=segunda (diferente do cron Unix, 0=domingo), e a conversão numérica
+# antiga ((d + 1) % 7) deslocava a agenda um dia (seg-sex virava ter-sáb).
+NOMES_DIAS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def cron_expression(hour: int, minute: int, days: list[int]) -> str:
+    dias = ",".join(NOMES_DIAS[d] for d in sorted(set(days))) if days else "*"
+    return f"{int(minute)} {int(hour)} * * {dias}"
+
+
+def corrigir_cron(schedule_id: str, cron: str) -> None:
+    """Regrava a expressão cron de uma agenda (ver `cron_expression`)."""
+    from bson.objectid import ObjectId
+    _database().schedules.update_one({"_id": ObjectId(schedule_id)}, {"$set": {"cron_expression": cron}})
+
 
 def create_schedule(
     hour: int,
@@ -232,16 +249,13 @@ def create_schedule(
     db = _database()
     from bson.objectid import ObjectId
 
-    # Converte dias para expressão cron (0=seg..6=dom em cron, onde 0=dom..6=sab)
-    cron_days = ",".join(str((d + 1) % 7) for d in days) if days else "*"
-    cron_expression = f"{minute} {hour} * * {cron_days}"
 
     schedule = {
         "_id": ObjectId(),
         "hour": hour,
         "minute": minute,
         "days": days,
-        "cron_expression": cron_expression,
+        "cron_expression": cron_expression(hour, minute, days),
         "enabled": enabled,
         "created_at": agora().isoformat(timespec="seconds"),
         "created_by": created_by or USUARIO_DESCONHECIDO,
@@ -293,11 +307,13 @@ def update_schedule(
         updates["minute"] = minute
     if days is not None:
         updates["days"] = days
-        # Regenera expressão cron com valores atuais ou novos
-        new_hour = hour if hour is not None else doc.get("hour", 0)
-        new_minute = minute if minute is not None else doc.get("minute", 0)
-        cron_days = ",".join(str((d + 1) % 7) for d in days) if days else "*"
-        updates["cron_expression"] = f"{new_minute} {new_hour} * * {cron_days}"
+    if hour is not None or minute is not None or days is not None:
+        # Regenera a expressão cron com os valores novos ou atuais.
+        updates["cron_expression"] = cron_expression(
+            hour if hour is not None else doc.get("hour", 0),
+            minute if minute is not None else doc.get("minute", 0),
+            days if days is not None else doc.get("days") or [],
+        )
     if enabled is not None:
         updates["enabled"] = enabled
 
