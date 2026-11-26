@@ -29,7 +29,8 @@ from pipeline import TODOS_NOMES, execucao_a_retentar, executar
 from modules.retentativa import planejar
 from modules.browser import SessaoElaw
 from modules.cancel import ExecucaoCancelada
-from modules.login import credenciais_atuais, salvar_credenciais
+import modules.credenciais as credenciais
+from modules.credenciais import credenciais_atuais
 from modules.config import BASE_PATH, INSTANCIA, agora, booleano, texto
 from modules.seguranca import Usuario, verificar
 from modules.paths import RUN_LOGS_DIR
@@ -580,12 +581,19 @@ def api_relatorio_download(request: Request, run_id: int, nome: str) -> dict:
 
 @router.get("/api/credenciais")
 def api_credenciais_get() -> dict:
-    email, tem_senha = credenciais_atuais()
-    return {"email": email, "tem_senha": tem_senha}
+    """E-mail e se há senha cadastrada — a senha nunca é devolvida."""
+    e = credenciais.estado()
+    return {
+        "email": e.email,
+        "tem_senha": e.tem_senha,
+        "atualizado_em": fmt_data(e.atualizado_em),
+        "atualizado_por": e.atualizado_por,
+    }
 
 
 @router.post("/api/credenciais")
-def api_credenciais_post(payload: dict) -> dict:
+def api_credenciais_post(request: Request, payload: dict) -> dict:
+    usuario = _usuario(request)
     email = (payload.get("email") or "").strip()
     senha = payload.get("senha") or None
     if not email:
@@ -593,14 +601,19 @@ def api_credenciais_post(payload: dict) -> dict:
     _, tem_senha = credenciais_atuais()
     if not senha and not tem_senha:
         raise HTTPException(400, "Preencha a senha.")
-    salvar_credenciais(email, senha)
+    try:
+        credenciais.salvar(email, senha, usuario=usuario.nome, usuario_id=usuario.id)
+    except credenciais.CredenciaisError as exc:
+        logger.error(f"Credenciais do eLaw não salvas: {exc}")
+        raise HTTPException(500, str(exc)) from exc
+    logger.info("Credenciais do eLaw alteradas por %s (%s)%s.", usuario.nome, usuario.id,
+                " (inclui senha)" if senha else " (só e-mail)")
     return {"ok": True}
 
 
 def _retry_worker(run_id: int, nome_relatorio: str, relatorio_id: str, lease: _LeaseExecucao) -> None:
     """Worker thread para fazer retry de um relatório que falhou. Ocupa o
     mesmo lock das execuções: nunca roda junto com outra execução."""
-    from modules.login import LoginConfig
     from playwright.sync_api import sync_playwright
 
     import modules.download as download
@@ -613,7 +626,7 @@ def _retry_worker(run_id: int, nome_relatorio: str, relatorio_id: str, lease: _L
 
     try:
         logger.info(f"Iniciando retry de '{nome_relatorio}' (ID {relatorio_id}) para execução #{run_id}...")
-        config = LoginConfig.from_env()
+        config = credenciais.login_config()
         # Grava na pasta da própria execução (dia em que ela começou), não
         # na pasta de hoje.
         run = history.get_run(run_id) or {}

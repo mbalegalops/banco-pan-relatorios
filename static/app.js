@@ -483,7 +483,8 @@
         <button class="modal-close" data-action="close-modal" title="Fechar">${ICONS.close}</button>
       </div>
       <div class="modal-body">
-        <p class="modal-subtle">Usadas pelo robô para fazer login automaticamente no eLaw. Ficam salvas só nesta máquina.</p>
+        <p class="modal-subtle">Usadas pelo robô para fazer login automaticamente no eLaw, inclusive nos agendamentos. Ficam salvas no servidor, com a senha cifrada, e valem para todos os usuários.</p>
+        ${data.atualizado_por ? `<p class="modal-subtle">Última alteração: ${esc(data.atualizado_por)}${data.atualizado_em ? ' em ' + esc(data.atualizado_em) : ''}.</p>` : ''}
         <label class="field-label" for="credEmail">E-mail</label>
         <input type="text" id="credEmail" class="field" value="${esc(data.email || '')}">
         <label class="field-label" for="credSenha">Senha</label>
