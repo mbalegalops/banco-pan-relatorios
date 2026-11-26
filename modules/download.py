@@ -5,11 +5,10 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 from playwright.sync_api import Page
 
-import modules.sharepoint as sharepoint
 import modules.storage as storage
 from modules.cancel import checar_cancelamento
 from modules.elaw import REPORT_FILE_PREFIXES
@@ -32,66 +31,99 @@ def _clip_selector(relatorio_id: str) -> str:
     return f"{row_selector}//img[contains(@title, 'pronto para download') or contains(@src, 'clip')]"
 
 
-def detectar_relatorios_em_processamento(page: Page, nomes: list[str]) -> dict[str, str]:
-    """Verifica na página de relatórios do elaw se algum dos `nomes` já foi
-    registrado hoje (ex.: execução anterior interrompida antes do download)
-    e retorna {nome: id} para reaproveitar — evita reexportar o relatório e
-    substitui a necessidade de informar o ID manualmente.
-
-    Quando há mais de um registro do mesmo modelo hoje, considera sempre o
-    mais antigo (o primeiro a ter sido solicitado), não o mais recente —
-    é esse que corresponde a uma execução anterior interrompida."""
-    logger.info("Verificando relatórios já registrados hoje na lista do elaw...")
+def _carregar_lista_relatorios(page: Page) -> bool:
+    """Abre a lista de relatórios do elaw e pesquisa. False se falhar."""
     try:
         page.goto(REPORT_LIST_URL, wait_until="domcontentloaded")
         page.locator('//*[@id="btnPesquisar"]').click()
         page.wait_for_selector("#tableProcessoReportTmp_data", timeout=10000)
+        return True
     except Exception as exc:
-        logger.warning(f"Não foi possível verificar relatórios já registrados: {exc}")
+        logger.warning(f"Não foi possível carregar a lista de relatórios do elaw: {exc}")
+        return False
+
+
+def _linhas_da_lista(page: Page) -> list[list[str]]:
+    """Células (texto) de cada linha da lista de relatórios já carregada.
+
+    `all_text_contents()` lê as células como estão agora, sem esperar
+    nenhuma ficar "estável" - diferente de `.text_content()` num `td[N]`
+    específico, que fica retentando até dar timeout se aquela posição não
+    existir. Isso importa porque, quando a pesquisa não retorna nenhum
+    relatório, o eLaw renderiza uma única linha "Nenhum registro encontrado"
+    com uma célula só (colspan) em vez das 12 colunas normais - essas linhas
+    são descartadas aqui."""
+    linhas = page.locator("//tbody[@id='tableProcessoReportTmp_data']/tr")
+    resultado = []
+    for i in range(linhas.count()):
+        celulas = linhas.nth(i).locator("td").all_text_contents()
+        if len(celulas) >= 10:
+            resultado.append(celulas)
+    return resultado
+
+
+def ids_na_lista(page: Page, ids: list[str]) -> Optional[set[str]]:
+    """Retorna quais dos `ids` ainda aparecem na lista de relatórios do
+    elaw. Retorna None se a lista não pôde ser carregada (quem chama decide
+    o que fazer — não dá para afirmar que os IDs sumiram)."""
+    if not _carregar_lista_relatorios(page):
+        return None
+    presentes = {celulas[2].strip() for celulas in _linhas_da_lista(page)}
+    return {rid for rid in ids if rid in presentes}
+
+
+def detectar_relatorios_em_processamento(
+    page: Page, nomes: list[str], desde: Optional[datetime] = None,
+) -> dict[str, str]:
+    """Verifica na página de relatórios do elaw se algum dos `nomes` já foi
+    registrado e retorna {nome: id} para reaproveitar, sem reexportar.
+
+    - Com `desde`: só considera registros feitos a partir de `desde`
+      (truncado ao minuto, a precisão do elaw) e escolhe o MAIS RECENTE.
+      Usado no fallback de exportação, para achar um registro que o próprio
+      clique "falho" desta execução criou, sem pegar registros de outras
+      execuções.
+    - Sem `desde`: considera registros de hoje e escolhe o MAIS ANTIGO."""
+    logger.info("Verificando relatórios já registrados na lista do elaw...")
+    if not _carregar_lista_relatorios(page):
         return {}
 
     hoje = time.strftime("%d/%m/%Y")
-    linhas = page.locator("//tbody[@id='tableProcessoReportTmp_data']/tr")
+    limite = desde.replace(second=0, microsecond=0) if desde else None
 
     candidatos: dict[str, tuple[datetime, str]] = {}
-    for i in range(linhas.count()):
-        linha = linhas.nth(i)
-        # `all_text_contents()` lê as células como estão agora, sem esperar
-        # nenhuma ficar "estável" - diferente de `.text_content()` num
-        # `td[N]` específico, que fica retentando até dar timeout se aquela
-        # posição não existir. Isso importa porque, quando a pesquisa não
-        # retorna nenhum relatório, o eLaw renderiza uma única linha "Nenhum
-        # registro encontrado" com uma célula só (colspan) em vez das 12
-        # colunas normais - sem essa checagem de tamanho, cair nessa linha
-        # travava 30s esperando por uma 9ª coluna que nunca ia aparecer.
-        celulas = linha.locator("td").all_text_contents()
-        if len(celulas) < 10:
-            continue
-
+    for celulas in _linhas_da_lista(page):
         modelo = celulas[8].strip()
         if modelo not in nomes:
             continue
 
         data_registrado_texto = celulas[9].strip()
-        if not data_registrado_texto.startswith(hoje):
-            continue
         try:
             data_registrado = datetime.strptime(data_registrado_texto, "%d/%m/%Y %H:%M")
         except ValueError:
+            continue
+        if limite is not None:
+            if data_registrado < limite:
+                continue
+        elif not data_registrado_texto.startswith(hoje):
             continue
 
         relatorio_id = celulas[2].strip()
         if not relatorio_id:
             continue
 
-        mais_antigo = candidatos.get(modelo)
-        if mais_antigo is None or data_registrado < mais_antigo[0]:
+        atual = candidatos.get(modelo)
+        if atual is None:
+            candidatos[modelo] = (data_registrado, relatorio_id)
+        elif limite is not None and data_registrado > atual[0]:
+            candidatos[modelo] = (data_registrado, relatorio_id)
+        elif limite is None and data_registrado < atual[0]:
             candidatos[modelo] = (data_registrado, relatorio_id)
 
     encontrados = {modelo: relatorio_id for modelo, (_, relatorio_id) in candidatos.items()}
     for modelo, relatorio_id in encontrados.items():
         logger.info(
-            f"Relatório '{modelo}' já registrado hoje (ID {relatorio_id}), reaproveitando em vez de reexportar.")
+            f"Relatório '{modelo}' já registrado no elaw (ID {relatorio_id}), reaproveitando em vez de reexportar.")
 
     return encontrados
 
@@ -116,23 +148,14 @@ def _baixar_relatorio(page: Page, nome_relatorio: str, clip_selector: str, pasta
     caminho_temp = TEMP_DOWNLOADS_DIR / filename
     download.save_as(str(caminho_temp))
 
-    # S3, SharePoint e a interface sempre recebem a mesma versão saneada.
-    # O filtro é um no-op para DADOS DO PROCESSO.
+    # S3 e a interface recebem a mesma versão saneada.
     filtrar_processos_mascarenhas(caminho_temp, nome_relatorio)
 
-    chave_s3 = storage.enviar_relatorio(caminho_temp, pasta)
-
-    # A cópia para o SharePoint é feita em uma thread. O temporário só pode
-    # ser removido quando essa thread terminar; removê-lo aqui fazia a thread
-    # eventualmente tentar copiar um arquivo que já não existia.
-    def remover_temporario_sharepoint(_sucesso: bool, _mensagem: str) -> None:
+    try:
+        chave_s3 = storage.enviar_relatorio(caminho_temp, pasta)
+    finally:
         caminho_temp.unlink(missing_ok=True)
 
-    sharepoint.enviar_relatorio_sharepoint(
-        caminho_temp,
-        pasta,
-        on_complete=remover_temporario_sharepoint,
-    )
     logger.info(f"Relatório '{nome_relatorio}' salvo em s3://{storage.S3_BUCKET}/{chave_s3}")
     return chave_s3
 

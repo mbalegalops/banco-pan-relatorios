@@ -214,7 +214,7 @@ class Scheduler:
         try:
             # Importação local para evitar referência circular com web.py
             from web import iniciar_execucao
-            result = iniciar_execucao(usuario='AGENDADO')
+            result = iniciar_execucao(usuario='AGENDADO', modo='tudo')
             run_id = result.get('execucao_id')
 
             logger.info(f"Agenda '{schedule_id}' iniciada (Execução #{run_id})")

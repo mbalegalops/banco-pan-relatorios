@@ -301,9 +301,13 @@
 
     $('detTitle').textContent = `Execução #${r.id}`;
     $('detBadge').innerHTML = `<span class="badge badge-${cat}">${esc(STATUS_LABEL[status] || status)}</span>`;
-    $('detSub').textContent = `Iniciada em ${r.inicio || '-'}${r.usuario && r.usuario !== '-' ? ' · Usuário: ' + r.usuario : ''}`;
+    $('detSub').textContent = `Iniciada em ${r.inicio || '-'}${r.usuario && r.usuario !== '-' ? ' · Usuário: ' + r.usuario : ''}${r.retentativa_de != null ? ' · Retentativa da execução #' + r.retentativa_de : ''}`;
 
-    $('detActions').innerHTML = `<button class="btn btn-ghost" data-action="go-index">${ICONS.back} Voltar</button>`;
+    // Botão de cancelar só aparece na execução que está rodando agora.
+    const btnCancelar = isLive && state.running
+      ? '<button class="btn btn-neutral" data-action="cancelar-execucao">Cancelar execução</button>'
+      : '';
+    $('detActions').innerHTML = `${btnCancelar}<button class="btn btn-ghost" data-action="go-index">${ICONS.back} Voltar</button>`;
 
     // Relatórios prontos para baixar ficam logo abaixo do resumo.
     const relatorios = (r.relatorios || []).map((nome) => `
@@ -625,21 +629,107 @@
 
   // ------------------------------------------------------------- ações
 
+  const ACAO_RETENTATIVA = {
+    reaproveitar: { icone: '✓', texto: 'já baixado, reaproveita' },
+    so_baixar: { icone: '↓', texto: 'gerado, falta baixar: só baixa' },
+    gerar: { icone: '↻', texto: 'não gerado: gera de novo' },
+  };
+
+  function htmlOpcaoRetentar(ret) {
+    if (!ret) {
+      return `
+        <button class="modal-option" id="execRetentar" disabled>
+          <strong>Retentar execução anterior</strong>
+          <span>Nenhuma execução anterior para retentar.</span>
+        </button>`;
+    }
+    const relatorios = Array.isArray(ret.relatorios) ? ret.relatorios : [];
+    const itens = relatorios.map((rel) => {
+      const a = ACAO_RETENTATIVA[rel.acao] || { icone: '•', texto: rel.acao };
+      return `<li class="retentativa-item retentativa-item--${esc(rel.acao)}">
+        <span class="retentativa-icone" aria-hidden="true">${a.icone}</span>
+        <span class="retentativa-texto">${esc(rel.nome)} — ${esc(a.texto)}</span>
+      </li>`;
+    }).join('');
+    const tudoBaixado = relatorios.length > 0 && relatorios.every((rel) => rel.acao === 'reaproveitar');
+    return `
+      <button class="modal-option" id="execRetentar">
+        <strong>Retentar execução #${esc(ret.execucao_id)}</strong>
+        <span>Iniciada em ${esc(ret.inicio || '-')}</span>
+        ${itens ? `<ul class="retentativa-lista">${itens}</ul>` : ''}
+        ${tudoBaixado ? '<span class="retentativa-aviso">Todos já foram baixados: a nova execução só copia os arquivos.</span>' : ''}
+      </button>`;
+  }
+
+  async function escolherModoExecucao() {
+    let ret = null;
+    try {
+      ret = await fetchJSON('/api/retentativa');
+    } catch (e) {
+      flash(e.message, 'error');
+      ret = null;
+    }
+    return new Promise((resolve) => {
+      const box = openModal('executar', `
+        <div class="modal-header">
+          <h2>Executar robô</h2>
+          <button class="modal-close" data-action="close-modal" title="Fechar">${ICONS.close}</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-subtle">Como você quer executar o robô agora?</p>
+          <div class="modal-options">
+            ${htmlOpcaoRetentar(ret)}
+            <button class="modal-option" id="execTudo">
+              <strong>Gerar tudo novamente</strong>
+              <span>Gera os 3 relatórios do zero numa nova pasta, sem reaproveitar nada.</span>
+            </button>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-neutral" id="execCancelar">Cancelar</button>
+        </div>`);
+      if (ret) {
+        box.querySelector('#execRetentar').onclick = () => {
+          closeModal();
+          resolve({ modo: 'retentar', execucao_id: ret.execucao_id });
+        };
+      }
+      box.querySelector('#execTudo').onclick = () => { closeModal(); resolve({ modo: 'tudo' }); };
+      box.querySelector('#execCancelar').onclick = () => { closeModal(); resolve(null); };
+      // Fechado pelo X, Escape ou clique fora: trata como cancelado. (Se um
+      // botão acima já resolveu, este resolve(null) não tem efeito.)
+      const obs = new MutationObserver(() => {
+        if (!box.isConnected) { obs.disconnect(); resolve(null); }
+      });
+      obs.observe(modalRoot, { childList: true });
+    });
+  }
+
+  async function cancelarExecucao() {
+    const sim = await askYesNo('Cancelar execução', 'Cancelar a execução em andamento? Isso fecha o navegador e interrompe tudo que estiver rodando agora.');
+    if (!sim) return;
+    try {
+      await fetchJSON('/api/cancelar', { method: 'POST' });
+      flash('Cancelamento solicitado, aguarde a interrupção...', 'warn');
+    } catch (e) {
+      flash(e.message, 'error');
+    }
+  }
+
   async function executar() {
     if (state.running) {
-      const sim = await askYesNo('Cancelar execução', 'Cancelar a execução em andamento? Isso interrompe tudo que estiver rodando agora.');
-      if (!sim) return;
-      try {
-        await fetchJSON('/api/cancelar', { method: 'POST' });
-        flash('Cancelamento solicitado, aguarde a interrupção...', 'warn');
-      } catch (e) {
-        flash(e.message, 'error');
-      }
+      await cancelarExecucao();
       return;
     }
+    const escolha = await escolherModoExecucao();
+    if (!escolha) return;
     let novoId;
     try {
-      const data = await fetchJSON('/api/executar', { method: 'POST' });
+      const data = await fetchJSON('/api/executar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(escolha),
+      });
       novoId = data.execucao_id;
     } catch (e) {
       flash(e.message, 'error');
@@ -672,6 +762,7 @@
       case 'open-agenda': openAgenda(); break;
       case 'open-credenciais': openCredenciais(); break;
       case 'executar': executar(); break;
+      case 'cancelar-execucao': cancelarExecucao(); break;
       case 'atualizar':
         refreshExecucoes().catch((e) => flash(e.message, 'error'));
         break;

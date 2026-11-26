@@ -51,7 +51,11 @@ def _proximo_id(db) -> int:
     return doc["seq"]
 
 
-def create_run_record(usuario: Optional[str] = None) -> int:
+def create_run_record(
+    usuario: Optional[str] = None,
+    modo: str = "retentar",
+    retentativa_de: Optional[int] = None,
+) -> int:
     db = _database()
     run_id = _proximo_id(db)
     if usuario is None:
@@ -62,11 +66,27 @@ def create_run_record(usuario: Optional[str] = None) -> int:
         "finished_at": None,
         "status": "running",
         "downloads": {},
+        # {nome_relatorio: id_no_elaw}, gravado assim que cada exportação
+        # devolve o ID — permite retentar só o download depois, mesmo se a
+        # execução cair ou for cancelada antes de baixar.
+        "report_ids": {},
         "error": None,
         "usuario": usuario,
         "log_uri": None,
+        "modo": modo,
+        "retentativa_de": retentativa_de,
     })
     return run_id
+
+
+def registrar_id_relatorio(run_id: int, nome_relatorio: str, relatorio_id: str) -> None:
+    """Grava o ID no elaw de um relatório exportado (ou reaproveitado) por
+    esta execução."""
+    db = _database()
+    db.runs.update_one(
+        {"_id": run_id},
+        {"$set": {f"report_ids.{nome_relatorio}": relatorio_id}},
+    )
 
 
 def registrar_download(run_id: int, nome_relatorio: str, chave_s3: str) -> None:
@@ -169,6 +189,18 @@ def list_runs(limit: int = 200) -> list[dict]:
 def get_run(run_id: int) -> Optional[dict]:
     db = _database()
     doc = db.runs.find_one({"_id": run_id})
+    return _com_id(doc) if doc else None
+
+
+def ultima_execucao(excluir_id: Optional[int] = None) -> Optional[dict]:
+    """Retorna a execução mais recente (de qualquer dia), ignorando
+    `excluir_id` (a execução atual, já criada antes do pipeline rodar).
+    Retorna None se não houver nenhuma."""
+    db = _database()
+    filtro: dict = {}
+    if excluir_id is not None:
+        filtro["_id"] = {"$ne": excluir_id}
+    doc = db.runs.find_one(filtro, sort=[("_id", -1)])
     return _com_id(doc) if doc else None
 
 

@@ -26,7 +26,8 @@ import modules.history as history
 import modules.storage as storage
 import modules.scheduler as scheduler_module
 import modules.updater as updater
-from pipeline import executar
+from pipeline import TODOS_NOMES, execucao_a_retentar, executar
+from modules.retentativa import planejar
 from modules.browser import SessaoElaw
 from modules.cancel import ExecucaoCancelada
 from modules.login import credenciais_atuais, salvar_credenciais
@@ -137,7 +138,15 @@ async def _no_cache_static(request: Request, call_next):
 
 # ------------------------------------------------------------------- worker
 
-def _worker(run_id: int, cancel_event: threading.Event) -> None:
+MODOS_VALIDOS = ("retentar", "tudo")
+
+
+def _worker(
+    run_id: int,
+    cancel_event: threading.Event,
+    modo: str = "retentar",
+    retentar_execucao_id: Optional[int] = None,
+) -> None:
     log_path = LOGS_DIR / f"{run_id}.log"
     handler = _RunLogHandler(log_path, state)
     root_logger = logging.getLogger()
@@ -162,6 +171,7 @@ def _worker(run_id: int, cancel_event: threading.Event) -> None:
     try:
         downloads = executar(
             on_report=on_report, cancel_event=cancel_event, on_sessao=on_sessao, run_id=run_id,
+            modo=modo, retentar_execucao_id=retentar_execucao_id,
         )
     except ExecucaoCancelada:
         cancelado = True
@@ -202,7 +212,17 @@ def _worker(run_id: int, cancel_event: threading.Event) -> None:
             state.live_downloads = {}
 
 
-def _start_run(usuario: Optional[str] = None) -> dict:
+def _start_run(
+    usuario: Optional[str] = None,
+    modo: str = "retentar",
+    execucao_id: Optional[int] = None,
+) -> dict:
+    """Inicia uma execução. No modo "retentar", `execucao_id` é a execução a
+    refazer (a que a interface mostrou ao usuário); sem ele, usa a última.
+    O id resolvido é gravado em `retentativa_de` e repassado ao pipeline,
+    para que a execução refaça exatamente a execução mostrada."""
+    if modo not in MODOS_VALIDOS:
+        raise HTTPException(400, f"Modo inválido: {modo!r}. Use 'retentar' ou 'tudo'.")
     with state.lock:
         if state.worker_thread is not None:
             raise HTTPException(409, "Já existe uma execução em andamento.")
@@ -211,14 +231,22 @@ def _start_run(usuario: Optional[str] = None) -> dict:
         if not email or not tem_senha:
             raise HTTPException(400, 'Credenciais do eLaw não configuradas — clique em "Credenciais" antes de executar.')
 
-        run_id = history.create_run_record(usuario=usuario)
+        retentativa_de: Optional[int] = None
+        if modo == "retentar":
+            anterior = execucao_a_retentar(execucao_id)
+            if execucao_id is not None and anterior is None:
+                raise HTTPException(404, f"Execução #{execucao_id} não encontrada para retentar.")
+            retentativa_de = anterior["id"] if anterior else None
+
+        run_id = history.create_run_record(usuario=usuario, modo=modo, retentativa_de=retentativa_de)
         cancel_event = threading.Event()
         state.cancel_event = cancel_event
         state.sessao = None
         state.live_run_id = run_id
         state.live_log_lines = []
         state.live_downloads = {}
-        thread = threading.Thread(target=_worker, args=(run_id, cancel_event), daemon=True)
+        thread = threading.Thread(
+            target=_worker, args=(run_id, cancel_event, modo, retentativa_de), daemon=True)
         state.worker_thread = thread
 
     thread.start()
@@ -297,14 +325,41 @@ def api_update_install() -> dict:
     threading.Thread(target=install_and_exit, daemon=True).start()
     return {"ok": True}
 
-def iniciar_execucao(usuario: Optional[str] = None) -> dict:
+def iniciar_execucao(
+    usuario: Optional[str] = None, modo: str = "retentar", execucao_id: Optional[int] = None,
+) -> dict:
     """Inicia execução. Usada por web.py e scheduler."""
-    return _start_run(usuario=usuario)
+    return _start_run(usuario=usuario, modo=modo, execucao_id=execucao_id)
 
 
 @app.post("/api/executar")
-def api_executar() -> dict:
-    return iniciar_execucao()
+def api_executar(payload: dict | None = None) -> dict:
+    payload = payload or {}
+    modo = payload.get("modo", "retentar")
+    execucao_id = payload.get("execucao_id")
+    if execucao_id is not None:
+        try:
+            execucao_id = int(execucao_id)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "execucao_id inválido.")
+    return iniciar_execucao(modo=modo, execucao_id=execucao_id)
+
+
+@app.get("/api/retentativa")
+def api_retentativa() -> Optional[dict]:
+    """Prévia do que um "retentar" faria agora: qual execução é refeita e a
+    ação de cada relatório. Mesma regra usada pelo pipeline
+    (`modules/retentativa.py`). `null` se não houver execução anterior."""
+    anterior = execucao_a_retentar(None)
+    if anterior is None:
+        return None
+    plano = planejar(anterior, TODOS_NOMES)
+    return {
+        "execucao_id": anterior["id"],
+        "inicio": fmt_data(anterior.get("started_at")),
+        "status": anterior.get("status"),
+        "relatorios": [{"nome": nome, "acao": plano.acao(nome)} for nome in TODOS_NOMES],
+    }
 
 
 @app.post("/api/cancelar")
@@ -336,6 +391,8 @@ def _run_publico(r: dict, live_run_id: Optional[int], running: bool, live_downlo
         "status": status,
         "relatorios": sorted(downloads.keys()),
         "erro": r.get("error") if status == "error" else None,
+        "modo": r.get("modo") or "retentar",
+        "retentativa_de": r.get("retentativa_de"),
     }
 
 
@@ -455,7 +512,11 @@ def _retry_worker(run_id: int, nome_relatorio: str, relatorio_id: str) -> None:
     try:
         logger.info(f"Iniciando retry de '{nome_relatorio}' (ID {relatorio_id}) para execução #{run_id}...")
         config = LoginConfig.from_env()
-        pasta = storage.pasta_do_dia()
+        # Grava na pasta da própria execução (dia em que ela começou), não
+        # na pasta de hoje.
+        run = history.get_run(run_id) or {}
+        dia = (run.get("started_at") or "")[:10] or None
+        pasta = storage.pasta_da_execucao(run_id, dia=dia)
 
         with sync_playwright() as p:
             sessao = SessaoElaw(p, config)
@@ -614,7 +675,7 @@ def api_schedules_run_now(schedule_id: str) -> dict:
         raise HTTPException(404, "Agenda não encontrada.")
 
     logger.info(f"Executando agenda imediatamente: {schedule_id}")
-    return _start_run()
+    return _start_run(modo="tudo")
 
 
 @app.websocket("/ws")

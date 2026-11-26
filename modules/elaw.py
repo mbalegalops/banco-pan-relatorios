@@ -15,6 +15,10 @@ PAUTA_GERAL_URL = "https://bancopan.elaw.com.br/agendamentoContenciosoList.elaw"
 # demorar bem mais que o padrão do Playwright (30s) para terminar.
 PAUTA_GERAL_SEARCH_TIMEOUT = 600_000
 
+# Quantas vezes cada relatório é exportado antes de ser dado como falho
+# (refaz a pesquisa/página entre as tentativas; ver pesquisar.py).
+MAX_TENTATIVAS_EXPORTACAO = 3
+
 # Tempo de espera após abrir o campo de seleção do modelo de relatório e
 # antes de começar a digitar — sem essa pausa o campo às vezes ainda não
 # está pronto para receber texto e o modelo é digitado errado.

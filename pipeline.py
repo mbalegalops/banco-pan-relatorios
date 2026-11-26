@@ -16,9 +16,21 @@ from modules.cancel import checar_cancelamento
 from modules.elaw import PAUTA_GERAL_NOME, REPORT_NAMES
 from modules.login import LoginConfig
 from modules.progress import OnReport, OnStep, emit_report
+from modules.retentativa import PlanoRetentativa, planejar
 from pesquisar import pesquisar
 
 logger = logging.getLogger(__name__)
+
+TODOS_NOMES = REPORT_NAMES + [PAUTA_GERAL_NOME]
+MODOS = ("retentar", "tudo")
+
+
+def execucao_a_retentar(execucao_id: Optional[int], excluir_id: Optional[int] = None) -> Optional[dict]:
+    """A execução que um "retentar" vai refazer: `execucao_id` se informado
+    (o que a interface mostrou ao usuário), senão a última execução."""
+    if execucao_id is not None:
+        return history.get_run(execucao_id)
+    return history.ultima_execucao(excluir_id=excluir_id)
 
 
 def executar(
@@ -28,53 +40,83 @@ def executar(
     on_sessao: Optional[Callable[[SessaoElaw], None]] = None,
     run_id: Optional[int] = None,
     usuario: Optional[str] = None,
+    modo: str = "retentar",
+    retentar_execucao_id: Optional[int] = None,
 ) -> dict[str, str]:
     """Executa o pipeline completo (login, pesquisa, exportação e upload
     dos relatórios pro S3) e retorna {nome_relatorio: chave_s3}.
-    Relatórios já registrados hoje no elaw (ex.: execução anterior
-    interrompida) são detectados automaticamente e reaproveitados, sem
-    reexportar. Relatórios já enviados hoje pro S3 também são reaproveitados,
-    sem reexportar nem reenviar.
+
+    Os arquivos vão para a pasta própria da execução no S3
+    (`AAAA-MM-DD/execucao-N/`, ver `modules/storage.py`).
+
+    `modo`:
+    - "tudo": gera os 3 relatórios do zero, sem olhar nada que já exista.
+    - "retentar" (padrão): refaz a execução `retentar_execucao_id` (ou a
+      última, se não informada), relatório por relatório (ver
+      `modules/retentativa.py`): o que ela baixou é copiado para a pasta
+      desta execução; o que ela exportou mas não baixou é só baixado, pelo
+      mesmo ID; o resto é gerado. Sem execução anterior, gera tudo.
+    Qualquer outro valor levanta `ValueError`.
 
     `on_step`/`on_report`, se informados, recebem atualizações de progresso
     — usados pela interface para acompanhar a execução em tempo real.
 
     `cancel_event`, se informado, é checado entre as etapas do pipeline;
     quando marcado, a execução é interrompida com `ExecucaoCancelada`.
-    `on_sessao`, se informado, recebe a `SessaoElaw` assim que o login é
-    concluído — permite que quem chamou force o cancelamento (fechando o
-    navegador) mesmo durante uma espera longa em andamento."""
+    `on_sessao`, se informado, recebe a `SessaoElaw` assim que o navegador
+    abre (antes do login) — permite que quem chamou force o cancelamento
+    (fechando o navegador) a qualquer momento."""
+    if modo not in MODOS:
+        raise ValueError(f"modo inválido: {modo!r} (use 'retentar' ou 'tudo')")
+
     if run_id is None:
-        run_id = history.create_run_record(usuario=usuario)
+        run_id = history.create_run_record(
+            usuario=usuario, modo=modo, retentativa_de=retentar_execucao_id)
 
     checar_cancelamento(cancel_event)
-    pasta = storage.pasta_do_dia()
-    todos_nomes = REPORT_NAMES + [PAUTA_GERAL_NOME]
-    existentes = storage.relatorios_existentes(pasta)
+    pasta = storage.pasta_da_execucao(run_id)
+    logger.info(f"Relatórios desta execução vão para a pasta {pasta} no S3.")
 
-    if len(existentes) == len(todos_nomes):
-        logger.info(
-            f"Todos os relatórios do dia já existem no S3 (pasta {pasta}), navegador não será aberto.")
-        for nome in todos_nomes:
-            emit_report(on_report, nome, "downloaded", existentes[nome])
-        return existentes
+    if modo == "tudo":
+        logger.info("Modo: gerar tudo novamente — os 3 relatórios serão gerados do zero.")
+        plano = PlanoRetentativa(execucao_id=None, gerar=list(TODOS_NOMES))
+    else:
+        anterior = execucao_a_retentar(retentar_execucao_id, excluir_id=run_id)
+        if retentar_execucao_id is not None and anterior is None:
+            raise ValueError(f"Execução #{retentar_execucao_id} não encontrada para retentar.")
+        plano = planejar(anterior, TODOS_NOMES)
+        if plano.execucao_id is None:
+            logger.info("Modo: retentar — não há execução anterior; todos os relatórios serão gerados.")
+        else:
+            logger.info(f"Modo: retentar execução #{plano.execucao_id} — {plano.resumo()}.")
 
-    for nome, chave in existentes.items():
-        logger.info(
-            f"Relatório '{nome}' já existe no S3 ({chave}), pulando geração.")
+    # Reaproveitados: cópia no próprio S3 para a pasta desta execução.
+    resultado: dict[str, str] = {}
+    for nome, chave_origem in plano.reaproveitar.items():
+        checar_cancelamento(cancel_event)
+        chave = storage.copiar_para_execucao(chave_origem, pasta)
+        logger.info(f"Relatório '{nome}' reaproveitado da execução #{plano.execucao_id}: {chave}")
+        resultado[nome] = chave
         emit_report(on_report, nome, "downloaded", chave)
+
+    if not plano.gerar and not plano.so_baixar:
+        logger.info("Nada a gerar nem a baixar — navegador não será aberto.")
+        return resultado
 
     config = LoginConfig.from_env()
 
     with sync_playwright() as p:
-        sessao = SessaoElaw(p, config, on_step)
-        if on_sessao:
-            on_sessao(sessao)
+        # on_sessao é chamado dentro do construtor, antes do login, para que
+        # o cancelamento consiga fechar o navegador mesmo durante o login.
+        sessao = SessaoElaw(p, config, on_step, on_sessao=on_sessao)
         try:
-            return pesquisar(
-                sessao.page, sessao.recover, pasta, existentes,
+            baixados = pesquisar(
+                sessao.page, sessao.recover, pasta,
+                gerar=plano.gerar, so_baixar=plano.so_baixar,
                 on_step=on_step, on_report=on_report, cancel_event=cancel_event,
                 run_id=run_id,
             )
         finally:
             sessao.close()
+
+    return {**resultado, **baixados}

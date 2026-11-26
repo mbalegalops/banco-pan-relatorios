@@ -592,6 +592,37 @@ textarea.field { resize: vertical; font-family: ui-monospace, 'SFMono-Regular', 
 .modal-box--confirm { max-width: 400px; }
 .modal-box--credenciais { max-width: 420px; }
 .modal-box--agenda { max-width: 420px; }
+.modal-box--executar { max-width: 420px; }
+.modal-options { display: flex; flex-direction: column; gap: 8px; }
+.modal-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 2px solid var(--brand-gray);
+  border-radius: 2px;
+  cursor: pointer;
+}
+.modal-option:hover { background: var(--surface-2); }
+.modal-option:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.modal-option strong { font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-strong); }
+.modal-option span { font-size: 12px; color: var(--muted-1); }
+.modal-option:disabled { opacity: 0.5; cursor: not-allowed; }
+.modal-option:disabled:hover { background: var(--surface); }
+.retentativa-lista { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.retentativa-item { display: flex; align-items: baseline; gap: 6px; font-size: 12px; }
+.modal-option .retentativa-icone { width: 12px; flex-shrink: 0; text-align: center; font-weight: 700; }
+.modal-option .retentativa-texto { color: var(--text); }
+.retentativa-item--reaproveitar .retentativa-icone { color: var(--verde-fg); }
+.retentativa-item--so_baixar .retentativa-icone { color: var(--azul-fg); }
+.retentativa-item--gerar .retentativa-icone { color: var(--ambar-fg); }
+.modal-option .retentativa-aviso { margin-top: 6px; padding: 4px 8px; background: var(--ambar-bg); color: var(--ambar-fg); }
 .modal-header {
   display: flex;
   align-items: center;

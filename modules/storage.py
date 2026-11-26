@@ -1,7 +1,11 @@
-"""Armazenamento dos relatórios gerados, no S3 (bucket compartilhado do
-escritório) — substitui a antiga pasta local sincronizada por
-OneDrive/SharePoint. Toda a interação com S3 fica concentrada aqui, para
-`modules/elaw.py` continuar só com automação de página do eLaw."""
+"""Armazenamento dos relatórios gerados no S3 (bucket compartilhado do
+escritório). Toda a interação com S3 fica concentrada aqui, para
+`modules/elaw.py` continuar só com automação de página do eLaw.
+
+Layout: cada execução tem sua própria pasta, dentro do dia em que começou:
+`{S3_PREFIX_BASE}/AAAA-MM-DD/execucao-N/ARQUIVO.xlsx`. Nada é sobrescrito;
+uma retentativa copia (no próprio S3) os relatórios reaproveitados da
+execução anterior para a sua pasta, que fica completa por si só."""
 
 import logging
 import os
@@ -12,7 +16,6 @@ from typing import Optional
 import boto3
 from dotenv import load_dotenv
 
-from modules.elaw import PAUTA_GERAL_NOME, REPORT_FILE_PREFIXES, REPORT_NAMES
 from modules.paths import APP_DIR
 
 logger = logging.getLogger(__name__)
@@ -44,6 +47,13 @@ def pasta_do_dia() -> str:
     return time.strftime("%Y-%m-%d")
 
 
+def pasta_da_execucao(run_id: int, dia: Optional[str] = None) -> str:
+    """Retorna `AAAA-MM-DD/execucao-N` — a pasta (prefixo de chave) onde os
+    relatórios da execução `run_id` ficam no S3. `dia` é o dia de início da
+    execução (padrão: hoje)."""
+    return f"{dia or pasta_do_dia()}/execucao-{run_id}"
+
+
 def chave(pasta: str, nome_arquivo: str) -> str:
     return f"{S3_PREFIX_BASE}/{pasta}/{nome_arquivo}"
 
@@ -51,36 +61,22 @@ def chave(pasta: str, nome_arquivo: str) -> str:
 _chave = chave
 
 
-def relatorio_existente(pasta: str, nome_relatorio: str) -> Optional[str]:
-    """Retorna a chave S3 do relatório de `nome_relatorio` já gerado hoje
-    (a mais recente, se houver mais de uma), ou `None` se ainda não existe."""
-    prefixo = REPORT_FILE_PREFIXES[nome_relatorio]
-    resp = _s3().list_objects_v2(
-        Bucket=S3_BUCKET, Prefix=_chave(pasta, prefixo) + "_")
-    contents = resp.get("Contents", [])
-    if not contents:
-        return None
-    # Nomes de arquivo terminam em AAAAMMDD_HHMMSS.xlsx — ordenação de
-    # string bate com ordenação cronológica, igual ao `sorted(glob)[-1]`
-    # que a versão local usava.
-    mais_recente = max(contents, key=lambda obj: obj["Key"])
-    return mais_recente["Key"]
-
-
-def relatorios_existentes(pasta: str) -> dict[str, str]:
-    """Retorna, para cada relatório já gerado hoje dentre
-    `REPORT_NAMES + [PAUTA_GERAL_NOME]`, o mapeamento nome -> chave S3."""
-    todos_nomes = REPORT_NAMES + [PAUTA_GERAL_NOME]
-    existentes = {}
-    for nome in todos_nomes:
-        chave = relatorio_existente(pasta, nome)
-        if chave:
-            existentes[nome] = chave
-    return existentes
+def copiar_para_execucao(chave_origem: str, pasta: str) -> str:
+    """Copia, no próprio S3 (sem baixar), um relatório já existente para a
+    pasta `pasta`, mantendo o nome do arquivo. Retorna a nova chave."""
+    nome_arquivo = chave_origem.rsplit("/", 1)[-1]
+    destino = _chave(pasta, nome_arquivo)
+    if destino != chave_origem:
+        _s3().copy_object(
+            Bucket=S3_BUCKET, Key=destino,
+            CopySource={"Bucket": S3_BUCKET, "Key": chave_origem},
+        )
+        logger.info(f"Relatório copiado no S3: {chave_origem} -> {destino}")
+    return destino
 
 
 def enviar_relatorio(caminho_local: Path, pasta: str) -> str:
-    """Envia o arquivo local para o S3, na pasta do dia, e retorna a chave."""
+    """Envia o arquivo local para o S3, na pasta `pasta`, e retorna a chave."""
     chave = _chave(pasta, caminho_local.name)
     _s3().upload_file(str(caminho_local), S3_BUCKET, chave)
     logger.info(f"Relatório enviado para s3://{S3_BUCKET}/{chave}")

@@ -8,6 +8,11 @@ e este projeto segue [Semantic Versioning](https://semver.org/lang/pt-BR/).
 ## [Unreleased]
 
 ### Added
+- **Retentar ou gerar tudo novamente**: ao clicar em "Executar", um diálogo pergunta entre "Retentar execução #N" e "Gerar tudo novamente". Permite mais de uma execução por dia. Agendamentos sempre geram tudo novamente
+  - **Gerar tudo novamente**: gera sempre os 3 relatórios (DADOS DO PROCESSO, ESCRITÓRIO - TAREFAS, PAUTA GERAL) do zero, sem olhar o que já existe
+  - **Retentar**: retenta sempre a última execução, de qualquer dia. O diálogo mostra qual execução (#N e horário de início) e a ação por relatório: já baixado → reaproveita (copiado no S3 para a pasta da nova execução); gerado no eLaw mas não baixado → só baixa usando o mesmo ID; não gerado → gera só ele. Se o ID antigo não existir mais no eLaw, o relatório é gerado de novo
+- **Modo no histórico**: o histórico de execuções guarda o modo usado (retentar ou gerar tudo novamente) e, nas retentativas, a execução de origem. Os detalhes da execução mostram "Retentativa da execução #N"
+- **ID do relatório no histórico**: o ID de cada relatório exportado é gravado no histórico assim que a exportação termina, o que permite retentar só o download mesmo se a execução cair ou for cancelada
 - **Funcionalidade de Retry Individual**: Novo endpoint `POST /api/retentar/{run_id}/{nome_relatorio}` permite que usuários retentem apenas relatórios que falharam, sem precisar reiniciar a execução inteira
 - **Salvamento em SharePoint**: Relatórios são salvos paralelamente em pasta local sincronizada com SharePoint via OneDrive, com retry automático (3 tentativas)
 - **Botão Mostrar/Ocultar Senha**: Ícone 👁 nas credenciais permite revelar a senha para verificação (muda para 🔓 quando visível)
@@ -17,6 +22,8 @@ e este projeto segue [Semantic Versioning](https://semver.org/lang/pt-BR/).
   - `remover_relatorio_falhado()`: Remove de falhados quando retry bem-sucedido
 
 ### Changed
+- **Fallback da PAUTA GERAL**: até 3 tentativas automáticas quando a pesquisa ou a exportação falha. Antes, uma falha exigia nova execução manual. Os timeouts não foram alterados. O fallback só reaproveita registro do eLaw criado durante a própria execução
+- **Layout do S3 (muda os caminhos para quem consome o S3)**: os relatórios passam a ficar em `operacional/orquestra/banco-pan/relatorios/AAAA-MM-DD/execucao-N/ARQUIVO.xlsx`, onde a data é o dia de início da execução. Antes, os arquivos ficavam direto em `AAAA-MM-DD/`. Cada execução tem sua pasta completa e nada é sobrescrito. Os logs continuam em `logs/AAAA-MM-DD/N.log`
 - **Timeout aumentado**: De 1 hora (3600s) para 3 horas (10800s)
   - Permite processamento de relatórios maiores (ex: PAUTA GERAL com ano completo)
   - Compatível com a pauta_general que já tinha timeout de 600s para exportação
@@ -44,6 +51,9 @@ e este projeto segue [Semantic Versioning](https://semver.org/lang/pt-BR/).
   - Funciona em qualquer máquina com OneDrive ativo
   - Retry 3x com delay entre tentativas
   - Não bloqueia pipeline (assíncrono em thread)
+
+### Removed
+- **Integração com SharePoint**: removida. O robô não copia mais os relatórios para SharePoint/OneDrive. Os arquivos ficam somente no S3 e o download é feito pela interface. A entrada "Salvamento em SharePoint" e o módulo `modules/sharepoint.py`, adicionados nesta seção, não chegam a ser lançados
 
 ### Fixed
 - Lógica de captura de relatórios falhados em `modules/download.py`
