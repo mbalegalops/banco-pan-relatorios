@@ -30,6 +30,9 @@
     schedule: null,
     warnConfig: false,
     toastTimer: null,
+    // Log exibido na tela de detalhes: `live` = lido do servidor por
+    // polling incremental (offset); senão, carregado inteiro do S3.
+    log: { runId: null, offset: 0, live: false },
   };
 
   // ------------------------------------------------------------- shell
@@ -118,7 +121,7 @@
     });
   }
 
-  // Assinatura do estado visível. O WebSocket manda mensagens o tempo todo;
+  // Assinatura do estado visível. O polling traz o estado o tempo todo;
   // só redesenhamos quando algo mudou, senão os nós são recriados entre
   // mousedown e mouseup e os cliques se perdem.
   let lastKey = null;
@@ -311,7 +314,13 @@
     if (!logBox) return;
     logBox.innerHTML = '';
     const id = state.selectedId;
-    if (sameId(id, state.liveId)) return; // logs ao vivo chegam pelo WebSocket
+    if (sameId(id, state.liveId) && state.running) {
+      // Execução em andamento: as linhas chegam pelo polling, a partir do início.
+      state.log = { runId: id, offset: 0, live: true };
+      pollNow();
+      return;
+    }
+    state.log = { runId: id, offset: 0, live: false };
 
     let data = null;
     try { data = await fetchJSON(`api/logs/${id}`); } catch (e) {}
@@ -743,70 +752,112 @@
     if (event.key === 'Escape' && modalRoot.innerHTML) closeModal();
   });
 
-  // ------------------------------------------------------------- websocket
+  // ------------------------------------------------------------- polling
+  // O proxy do Maestro não suporta WebSocket/SSE/streaming: o estado da
+  // execução e as linhas novas do log vêm de GET api/ao-vivo, sempre em
+  // requisições curtas.
 
-  function connectWs() {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  const POLL_RUNNING_MS = 1500;
+  const POLL_IDLE_MS = 10000;
+  const POLL_HIDDEN_MS = 15000;
+  const POLL_MAX_LINHAS = 2000;
 
-    ws.onopen = () => {
-      // Ao reconectar, o servidor reenvia o buffer ao vivo inteiro: limpa o
-      // log da execução ao vivo para não duplicar linhas.
-      if (state.screen === 'detail' && sameId(state.selectedId, state.liveId)) {
-        const logBox = $('logBox');
-        if (logBox) logBox.innerHTML = '';
-      }
-    };
+  let pollTimer = null;
+  let pollInFlight = false;
+  let pollAgain = false;
 
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      const wasRunning = state.running;
-      const prevLive = state.liveId;
-      state.liveId = data.live_execucao_id;
-      state.running = data.running;
-
-      if (data.novas_linhas && data.novas_linhas.length
-          && state.screen === 'detail' && sameId(state.selectedId, state.liveId)) {
-        const logBox = $('logBox');
-        if (logBox) {
-          const estavaNoFim = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 4;
-          renderLogLines(logBox, data.novas_linhas);
-          if (estavaNoFim) logBox.scrollTop = logBox.scrollHeight;
-        }
-      }
-
-      if (state.liveId != null && data.live_downloads) {
-        const r = findExec(state.liveId);
-        if (r) {
-          const nomes = Object.keys(data.live_downloads);
-          if (nomes.length && nomes.some((n) => !(r.relatorios || []).includes(n))) {
-            r.relatorios = nomes;
-          }
-        }
-      }
-
-      if (wasRunning && !state.running) {
-        // Atualiza botão e topo já, mesmo que o refresh falhe logo em seguida.
-        renderScreen();
-        refreshExecucoes().then(() => {
-          // Recarrega os logs completos só se a execução que terminou estava aberta.
-          if (state.screen === 'detail' && sameId(state.selectedId, prevLive)) renderScreen(true);
-        }).catch(() => {});
-      } else if (stateKey() !== lastKey) {
-        renderScreen();
-      }
-    };
-
-    ws.onclose = () => setTimeout(connectWs, 1000);
-    ws.onerror = () => ws.close();
+  function appendLiveLines(linhas) {
+    const logBox = $('logBox');
+    if (!logBox || !linhas.length) return;
+    const estavaNoFim = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 4;
+    renderLogLines(logBox, linhas);
+    if (estavaNoFim) logBox.scrollTop = logBox.scrollHeight;
   }
+
+  // Retorna true se ainda há linhas pendentes (pedir de novo já).
+  async function poll() {
+    const pedido = { ...state.log };
+    const querLog = pedido.live && state.screen === 'detail' && sameId(pedido.runId, state.selectedId);
+    const qs = querLog ? `?run_id=${encodeURIComponent(pedido.runId)}&offset=${pedido.offset}` : '';
+    const data = await fetchJSON(`api/ao-vivo${qs}`);
+
+    const wasRunning = state.running;
+    const prevLive = state.liveId;
+    state.liveId = data.live_execucao_id;
+    state.running = data.running;
+
+    let maisLinhas = false;
+    // Só aplica se o log exibido ainda é o mesmo do pedido (o usuário pode
+    // ter trocado de tela ou recarregado o log enquanto a resposta vinha).
+    if (querLog && data.buffer && state.log.live
+        && sameId(state.log.runId, pedido.runId) && state.log.offset === pedido.offset) {
+      appendLiveLines(data.linhas || []);
+      state.log.offset = data.offset;
+      maisLinhas = (data.linhas || []).length >= POLL_MAX_LINHAS;
+    }
+
+    if (state.liveId != null && data.live_downloads) {
+      const r = findExec(state.liveId);
+      if (r) {
+        const nomes = Object.keys(data.live_downloads);
+        if (nomes.length && nomes.some((n) => !(r.relatorios || []).includes(n))) {
+          r.relatorios = nomes;
+        }
+      }
+    }
+
+    if (wasRunning && !state.running) {
+      // Atualiza botão e topo já, mesmo que o refresh falhe logo em seguida.
+      renderScreen();
+      refreshExecucoes().then(() => {
+        // Recarrega o log completo (do S3) se a execução que terminou estava aberta.
+        if (state.screen === 'detail' && sameId(state.selectedId, prevLive)) renderScreen(true);
+      }).catch(() => {});
+    } else if (!wasRunning && state.running && !findExec(state.liveId)) {
+      // Execução iniciada em outra aba/por agendamento: traz para a lista.
+      refreshExecucoes().catch(() => {});
+    } else if (stateKey() !== lastKey) {
+      renderScreen();
+    }
+    return maisLinhas;
+  }
+
+  async function pollLoop() {
+    pollInFlight = true;
+    let mais = false;
+    try {
+      mais = await poll();
+    } catch (e) {
+      // Falha transitória: tenta de novo no próximo ciclo.
+    } finally {
+      pollInFlight = false;
+      let delay = state.running ? POLL_RUNNING_MS : POLL_IDLE_MS;
+      if (document.hidden) delay = POLL_HIDDEN_MS;
+      if (mais || pollAgain) delay = 0;
+      pollAgain = false;
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(pollLoop, delay);
+    }
+  }
+
+  function pollNow() {
+    if (pollInFlight) {
+      pollAgain = true;
+      return;
+    }
+    clearTimeout(pollTimer);
+    pollLoop();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollNow();
+  });
 
   // ------------------------------------------------------------- boot
 
   async function boot() {
     renderScreen(true);
     loadSchedule();
-    connectWs();
     try {
       await refreshExecucoes();
     } catch (e) {
@@ -815,6 +866,7 @@
     // Abre a tela de detalhes se a URL trouxer ?execucao=<id> (ex.: ao recarregar).
     const r = execucaoDaUrl();
     if (r) goDetail(r.id, false);
+    pollNow();
   }
 
   boot();

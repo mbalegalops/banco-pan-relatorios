@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
@@ -46,7 +46,11 @@ mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("image/x-icon", ".ico")
 
-WS_TICK_S = 0.35
+# Buffer de log em memória por execução, lido por polling (GET
+# api/ao-vivo). O proxy do Maestro não suporta WebSocket/SSE/streaming.
+MAX_LINHAS_POR_EXECUCAO = 20_000
+MAX_LINHAS_POR_RESPOSTA = 2_000
+EXECUCOES_EM_BUFFER = 3
 _LOG_LINE_RE = re.compile(r"^(.*?) \[(\w+)\] (.*)$")
 
 
@@ -71,17 +75,20 @@ def fmt_data(iso: Optional[str]) -> Optional[str]:
 
 # ---------------------------------------------------------------------------
 # Log handler: grava cada execução em logs/runs/{id}.log e acumula cada
-# linha (já separada em tempo/nível/mensagem) em state.live_log_lines, lida
-# pelo WebSocket. Anexado só durante a execução.
+# linha (já separada em tempo/nível/mensagem) no buffer da execução
+# (state.logs[run_id]), lido por polling incremental (offset). Anexado só
+# durante a execução.
 # ---------------------------------------------------------------------------
 
 class _RunLogHandler(logging.Handler):
-    def __init__(self, log_path: Path, state: "ServerState") -> None:
+    def __init__(self, log_path: Path, state: "ServerState", run_id: int) -> None:
         super().__init__()
         # "w": cada run_id é sempre uma execução nova, nunca reaproveita
         # conteúdo de uma execução antiga com o mesmo id.
         self.file = open(log_path, "w", encoding="utf-8")
         self.state = state
+        self.run_id = run_id
+        state.abrir_buffer(run_id)
         self.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -95,8 +102,7 @@ class _RunLogHandler(logging.Handler):
             "lvl": record.levelname,
             "msg": record.getMessage(),
         }
-        with self.state.lock:
-            self.state.live_log_lines.append(linha)
+        self.state.anexar_linha(self.run_id, linha)
 
     def close(self) -> None:
         try:
@@ -112,11 +118,41 @@ class ServerState:
         self.cancel_event: Optional[threading.Event] = None
         self.sessao: Optional[SessaoElaw] = None
         self.live_run_id: Optional[int] = None
-        self.live_log_lines: list[dict] = []
+        # {run_id: [linhas]} das execuções recentes. O offset do polling é
+        # o índice na lista; a lista só cresce enquanto a execução roda.
+        self.logs: dict[int, list[dict]] = {}
         # Chaves S3 já registradas durante a execução em andamento (antes
         # mesmo dela terminar) — permite o botão de download de cada
         # relatório aparecer assim que ele fica pronto, sem esperar o fim.
         self.live_downloads: dict[str, str] = {}
+
+    def abrir_buffer(self, run_id: int) -> None:
+        with self.lock:
+            self.logs.setdefault(run_id, [])
+            # Mantém só as execuções mais recentes (a atual e algumas
+            # anteriores, para o polling terminar de ler o fim do log).
+            for antigo in sorted(self.logs)[:-EXECUCOES_EM_BUFFER]:
+                if antigo != run_id:
+                    del self.logs[antigo]
+
+    def anexar_linha(self, run_id: int, linha: dict) -> None:
+        with self.lock:
+            linhas = self.logs.setdefault(run_id, [])
+            if len(linhas) < MAX_LINHAS_POR_EXECUCAO:
+                linhas.append(linha)
+            elif len(linhas) == MAX_LINHAS_POR_EXECUCAO:
+                linhas.append({"t": linha["t"], "lvl": "WARNING",
+                               "msg": "Limite do log ao vivo atingido; o log completo fica disponível ao fim da execução."})
+
+    def ler_linhas(self, run_id: int, offset: int) -> tuple[bool, list[dict], int]:
+        """(existe_buffer, linhas a partir de offset, próximo offset)."""
+        with self.lock:
+            linhas = self.logs.get(run_id)
+            if linhas is None:
+                return False, [], 0
+            offset = max(0, min(offset, len(linhas)))
+            fim = min(len(linhas), offset + MAX_LINHAS_POR_RESPOSTA)
+            return True, list(linhas[offset:fim]), fim
 
 
 state = ServerState()
@@ -157,7 +193,7 @@ def _worker(
     retentar_execucao_id: Optional[int] = None,
 ) -> None:
     log_path = LOGS_DIR / f"{run_id}.log"
-    handler = _RunLogHandler(log_path, state)
+    handler = _RunLogHandler(log_path, state, run_id)
     root_logger = logging.getLogger()
     root_logger.addHandler(handler)
 
@@ -252,7 +288,6 @@ def _start_run(
         state.cancel_event = cancel_event
         state.sessao = None
         state.live_run_id = run_id
-        state.live_log_lines = []
         state.live_downloads = {}
         thread = threading.Thread(
             target=_worker, args=(run_id, cancel_event, modo, retentativa_de), daemon=True)
@@ -355,6 +390,29 @@ def api_execucoes() -> dict:
     }
 
 
+@router.get("/api/ao-vivo")
+def api_ao_vivo(run_id: Optional[int] = None, offset: int = 0) -> dict:
+    """Estado da execução em andamento + linhas novas do log de `run_id` a
+    partir de `offset` (polling incremental; substitui o antigo WebSocket).
+
+    `buffer=False` indica que não há log em memória para essa execução
+    (ex.: já terminou há tempo) — o frontend busca o log completo em
+    api/logs/{run_id}, que vem do S3."""
+    with state.lock:
+        live_run_id = state.live_run_id
+        running = state.worker_thread is not None
+        live_downloads = dict(state.live_downloads)
+    resposta: dict[str, Any] = {
+        "live_execucao_id": live_run_id,
+        "running": running,
+        "live_downloads": live_downloads,
+    }
+    if run_id is not None:
+        existe, linhas, proximo = state.ler_linhas(run_id, offset)
+        resposta.update({"run_id": run_id, "buffer": existe, "linhas": linhas, "offset": proximo})
+    return resposta
+
+
 def _texto_log_do_s3(run_id: int) -> Optional[str]:
     run = history.get_run(run_id)
     log_uri = run.get("log_uri") if run else None
@@ -444,7 +502,7 @@ def _retry_worker(run_id: int, nome_relatorio: str, relatorio_id: str) -> None:
     from modules.browser import SessaoElaw
 
     log_path = LOGS_DIR / f"{run_id}_retry_{nome_relatorio.replace(' ', '_')}.log"
-    handler = _RunLogHandler(log_path, state)
+    handler = _RunLogHandler(log_path, state, run_id)
     root_logger = logging.getLogger()
     root_logger.addHandler(handler)
 
@@ -615,36 +673,6 @@ def api_schedules_run_now(schedule_id: str) -> dict:
 
     logger.info(f"Executando agenda imediatamente: {schedule_id}")
     return _start_run(modo="tudo")
-
-
-@app.websocket("/ws")
-async def ws_endpoint(websocket: WebSocket) -> None:
-    import asyncio
-
-    await websocket.accept()
-    last_sent = 0
-    last_run_id: Optional[int] = None
-    try:
-        while True:
-            with state.lock:
-                live_run_id = state.live_run_id
-                if live_run_id != last_run_id:
-                    last_sent = 0
-                    last_run_id = live_run_id
-                novas_linhas = state.live_log_lines[last_sent:]
-                last_sent = len(state.live_log_lines)
-                running = state.worker_thread is not None
-                live_downloads = dict(state.live_downloads)
-
-            await websocket.send_json({
-                "live_execucao_id": live_run_id,
-                "running": running,
-                "novas_linhas": novas_linhas,
-                "live_downloads": live_downloads,
-            })
-            await asyncio.sleep(WS_TICK_S)
-    except WebSocketDisconnect:
-        return
 
 
 _INDEX_HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace(
