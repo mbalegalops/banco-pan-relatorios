@@ -30,6 +30,7 @@ from modules.browser import SessaoElaw
 from modules.cancel import ExecucaoCancelada
 from modules.login import credenciais_atuais, salvar_credenciais
 from modules.config import BASE_PATH, agora, booleano, texto
+from modules.seguranca import Usuario, verificar
 from modules.paths import RUN_LOGS_DIR
 
 logging.basicConfig(level=logging.INFO,
@@ -181,6 +182,26 @@ async def _no_cache_static(request: Request, call_next):
     return response
 
 
+# Registrado por último = executa primeiro: nada chega às rotas (nem ao
+# middleware acima) sem passar pelo controle de acesso.
+@app.middleware("http")
+async def _controle_de_acesso(request: Request, call_next):
+    peer = request.client.host if request.client else None
+    status, motivo, usuario = verificar(request.method, request.url.path, peer, request.headers)
+    if status is not None:
+        logger.warning("Acesso recusado (%s) %s %s peer=%s", status, request.method, request.url.path, peer)
+        return JSONResponse({"detail": motivo}, status_code=status)
+    request.state.usuario = usuario
+    return await call_next(request)
+
+
+def _usuario(request: Request) -> Usuario:
+    usuario = getattr(request.state, "usuario", None)
+    if usuario is None:  # o middleware já garante; defesa extra
+        raise HTTPException(401, "Usuário não identificado pelo proxy.")
+    return usuario
+
+
 # ------------------------------------------------------------------- worker
 
 MODOS_VALIDOS = ("retentar", "tudo")
@@ -261,6 +282,7 @@ def _start_run(
     usuario: Optional[str] = None,
     modo: str = "retentar",
     execucao_id: Optional[int] = None,
+    usuario_id: Optional[str] = None,
 ) -> dict:
     """Inicia uma execução. No modo "retentar", `execucao_id` é a execução a
     refazer (a que a interface mostrou ao usuário); sem ele, usa a última.
@@ -283,7 +305,8 @@ def _start_run(
                 raise HTTPException(404, f"Execução #{execucao_id} não encontrada para retentar.")
             retentativa_de = anterior["id"] if anterior else None
 
-        run_id = history.create_run_record(usuario=usuario, modo=modo, retentativa_de=retentativa_de)
+        run_id = history.create_run_record(
+            usuario=usuario, modo=modo, retentativa_de=retentativa_de, usuario_id=usuario_id)
         cancel_event = threading.Event()
         state.cancel_event = cancel_event
         state.sessao = None
@@ -301,13 +324,22 @@ def _start_run(
 
 def iniciar_execucao(
     usuario: Optional[str] = None, modo: str = "retentar", execucao_id: Optional[int] = None,
+    usuario_id: Optional[str] = None,
 ) -> dict:
     """Inicia execução. Usada por web.py e scheduler."""
-    return _start_run(usuario=usuario, modo=modo, execucao_id=execucao_id)
+    return _start_run(usuario=usuario, modo=modo, execucao_id=execucao_id, usuario_id=usuario_id)
+
+
+@router.get("/api/me")
+def api_me(request: Request) -> dict:
+    """Usuário do Maestro que fez a requisição (X-Maestro-User-Id/Name)."""
+    usuario = _usuario(request)
+    return {"id": usuario.id, "nome": usuario.nome}
 
 
 @router.post("/api/executar")
-def api_executar(payload: dict | None = None) -> dict:
+def api_executar(request: Request, payload: dict | None = None) -> dict:
+    usuario = _usuario(request)
     payload = payload or {}
     modo = payload.get("modo", "retentar")
     execucao_id = payload.get("execucao_id")
@@ -316,7 +348,11 @@ def api_executar(payload: dict | None = None) -> dict:
             execucao_id = int(execucao_id)
         except (TypeError, ValueError):
             raise HTTPException(400, "execucao_id inválido.")
-    return iniciar_execucao(modo=modo, execucao_id=execucao_id)
+    resultado = iniciar_execucao(
+        usuario=usuario.nome, usuario_id=usuario.id, modo=modo, execucao_id=execucao_id)
+    logger.info("Execução #%s (%s) disparada por %s (%s).",
+                resultado["execucao_id"], modo, usuario.nome, usuario.id)
+    return resultado
 
 
 @router.get("/api/retentativa")
@@ -337,7 +373,8 @@ def api_retentativa() -> Optional[dict]:
 
 
 @router.post("/api/cancelar")
-def api_cancelar() -> dict:
+def api_cancelar(request: Request) -> dict:
+    usuario = _usuario(request)
     with state.lock:
         cancel_event = state.cancel_event
         sessao = state.sessao
@@ -345,7 +382,7 @@ def api_cancelar() -> dict:
         running = state.worker_thread is not None
     if not running or cancel_event is None:
         raise HTTPException(409, "Não há execução em andamento.")
-    logger.warning("Cancelamento solicitado para a execução #%s.", run_id)
+    logger.warning("Cancelamento solicitado para a execução #%s por %s (%s).", run_id, usuario.nome, usuario.id)
     cancel_event.set()
     if sessao is not None:
         sessao.cancelar()
@@ -537,8 +574,10 @@ def _retry_worker(run_id: int, nome_relatorio: str, relatorio_id: str) -> None:
 
 
 @router.post("/api/retentar/{run_id}/{nome_relatorio}")
-def api_retentar(run_id: int, nome_relatorio: str) -> dict:
-    """Tenta fazer download de um relatório que falhou anteriormente."""
+def api_retentar(request: Request, run_id: int, nome_relatorio: str) -> dict:
+    """Tenta fazer download de um relatório que falhou anteriormente.
+    Responde na hora; o download roda numa thread."""
+    usuario = _usuario(request)
     with state.lock:
         running = state.worker_thread is not None
 
@@ -555,7 +594,8 @@ def api_retentar(run_id: int, nome_relatorio: str) -> dict:
 
     relatorio_id = failed_reports[nome_relatorio]
 
-    logger.info(f"Iniciando retry para '{nome_relatorio}' (ID {relatorio_id}) da execução #{run_id}")
+    logger.info(f"Iniciando retry para '{nome_relatorio}' (ID {relatorio_id}) da execução #{run_id}, "
+                f"solicitado por {usuario.nome} ({usuario.id})")
 
     thread = threading.Thread(target=_retry_worker, args=(run_id, nome_relatorio, relatorio_id), daemon=True)
     thread.start()
@@ -573,7 +613,7 @@ def api_schedules_list() -> dict:
 
 
 @router.post("/api/schedules")
-def api_schedules_create(payload: dict) -> dict:
+def api_schedules_create(request: Request, payload: dict) -> dict:
     """Cria novo agendamento.
 
     Esperado:
@@ -583,6 +623,7 @@ def api_schedules_create(payload: dict) -> dict:
       "days": [0, 1, 2, 3, 4]  (0=seg, 1=ter, ..., 6=dom)
     }
     """
+    usuario = _usuario(request)
     hour = payload.get("hour")
     minute = payload.get("minute")
     days = payload.get("days", [])
@@ -595,7 +636,8 @@ def api_schedules_create(payload: dict) -> dict:
         raise HTTPException(400, "Selecione pelo menos um dia")
 
     try:
-        schedule_id = history.create_schedule(hour, minute, days, enabled=True)
+        schedule_id = history.create_schedule(
+            hour, minute, days, enabled=True, created_by=usuario.nome, created_by_id=usuario.id)
         if scheduler:
             schedule = history.get_schedule(schedule_id)
             scheduler.add_schedule(
@@ -604,15 +646,16 @@ def api_schedules_create(payload: dict) -> dict:
                 schedule["cron_expression"],
                 enabled=True,
             )
-        logger.info(f"Agenda criada: {schedule_id}")
+        logger.info(f"Agenda criada: {schedule_id} por {usuario.nome} ({usuario.id})")
         return {"ok": True, "schedule_id": schedule_id}
     except Exception as exc:
         raise HTTPException(500, f"Erro ao criar agenda: {exc}")
 
 
 @router.put("/api/schedules/{schedule_id}")
-def api_schedules_update(schedule_id: str, payload: dict) -> dict:
+def api_schedules_update(request: Request, schedule_id: str, payload: dict) -> dict:
     """Atualiza agendamento existente."""
+    usuario = _usuario(request)
     try:
         hour = payload.get("hour")
         minute = payload.get("minute")
@@ -625,6 +668,8 @@ def api_schedules_update(schedule_id: str, payload: dict) -> dict:
             minute=minute,
             days=days,
             enabled=enabled,
+            updated_by=usuario.nome,
+            updated_by_id=usuario.id,
         )
 
         if scheduler:
@@ -636,7 +681,7 @@ def api_schedules_update(schedule_id: str, payload: dict) -> dict:
                     enabled=schedule.get("enabled", True),
                 )
 
-        logger.info(f"Agenda atualizada: {schedule_id}")
+        logger.info(f"Agenda atualizada: {schedule_id} por {usuario.nome} ({usuario.id})")
         return {"ok": True}
     except ValueError as exc:
         if "não encontrada" in str(exc):
@@ -648,21 +693,23 @@ def api_schedules_update(schedule_id: str, payload: dict) -> dict:
 
 
 @router.delete("/api/schedules/{schedule_id}")
-def api_schedules_delete(schedule_id: str) -> dict:
+def api_schedules_delete(request: Request, schedule_id: str) -> dict:
     """Deleta agendamento."""
+    usuario = _usuario(request)
     try:
         history.delete_schedule(schedule_id)
         if scheduler:
             scheduler.remove_schedule(schedule_id)
-        logger.info(f"Agenda deletada: {schedule_id}")
+        logger.info(f"Agenda deletada: {schedule_id} por {usuario.nome} ({usuario.id})")
         return {"ok": True}
     except Exception as exc:
         raise HTTPException(500, f"Erro ao deletar agenda: {exc}")
 
 
 @router.post("/api/schedules/{schedule_id}/run")
-def api_schedules_run_now(schedule_id: str) -> dict:
+def api_schedules_run_now(request: Request, schedule_id: str) -> dict:
     """Executa agenda imediatamente (sem esperar agendamento)."""
+    usuario = _usuario(request)
     with state.lock:
         if state.worker_thread is not None:
             raise HTTPException(409, "Uma execução já está em andamento.")
@@ -671,8 +718,8 @@ def api_schedules_run_now(schedule_id: str) -> dict:
     if not schedule:
         raise HTTPException(404, "Agenda não encontrada.")
 
-    logger.info(f"Executando agenda imediatamente: {schedule_id}")
-    return _start_run(modo="tudo")
+    logger.info(f"Executando agenda imediatamente: {schedule_id}, por {usuario.nome} ({usuario.id})")
+    return _start_run(modo="tudo", usuario=usuario.nome, usuario_id=usuario.id)
 
 
 _INDEX_HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace(

@@ -57,6 +57,7 @@ def create_run_record(
     usuario: Optional[str] = None,
     modo: str = "retentar",
     retentativa_de: Optional[int] = None,
+    usuario_id: Optional[str] = None,
 ) -> int:
     db = _database()
     run_id = _proximo_id(db)
@@ -72,6 +73,8 @@ def create_run_record(
         "report_ids": {},
         "error": None,
         "usuario": usuario or USUARIO_DESCONHECIDO,
+        # Id do usuário no Maestro (X-Maestro-User-Id); None em agendamentos.
+        "usuario_id": usuario_id,
         "log_uri": None,
         "modo": modo,
         "retentativa_de": retentativa_de,
@@ -213,6 +216,7 @@ def create_schedule(
     days: list[int],
     enabled: bool = True,
     created_by: Optional[str] = None,
+    created_by_id: Optional[str] = None,
 ) -> str:
     """Cria novo agendamento e retorna seu ID.
 
@@ -241,6 +245,7 @@ def create_schedule(
         "enabled": enabled,
         "created_at": agora().isoformat(timespec="seconds"),
         "created_by": created_by or USUARIO_DESCONHECIDO,
+        "created_by_id": created_by_id,
         "last_run_at": None,
         "next_run_at": None,
         "last_status": None,
@@ -256,6 +261,8 @@ def update_schedule(
     minute: Optional[int] = None,
     days: Optional[list[int]] = None,
     enabled: Optional[bool] = None,
+    updated_by: Optional[str] = None,
+    updated_by_id: Optional[str] = None,
 ) -> None:
     """Atualiza agendamento existente.
 
@@ -295,6 +302,9 @@ def update_schedule(
         updates["enabled"] = enabled
 
     if updates:
+        updates["updated_at"] = agora().isoformat(timespec="seconds")
+        updates["updated_by"] = updated_by or USUARIO_DESCONHECIDO
+        updates["updated_by_id"] = updated_by_id
         db.schedules.update_one({"_id": ObjectId(schedule_id)}, {"$set": updates})
 
 

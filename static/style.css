@@ -157,6 +157,15 @@ svg { display: block; flex-shrink: 0; }
   font-size: 11px;
   color: #9ca3af;
 }
+.sidebar-user {
+  margin-bottom: 4px;
+  color: #e5e7eb;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-user:empty { display: none; }
 
 .main { display: flex; flex-direction: column; min-width: 0; }
 

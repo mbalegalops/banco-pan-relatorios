@@ -56,7 +56,10 @@
           <button class="nav-item" data-action="open-agenda">${ICONS.clock}<span>Agendamento</span></button>
           <button class="nav-item" data-action="open-credenciais">${ICONS.key}<span>Credenciais</span></button>
         </nav>
-        <div class="sidebar-footer">Automação eLaw · CPJ</div>
+        <div class="sidebar-footer">
+          <div class="sidebar-user" id="sidebarUser"></div>
+          <div>Automação eLaw · CPJ</div>
+        </div>
       </aside>
 
       <div class="main">
@@ -855,8 +858,17 @@
 
   // ------------------------------------------------------------- boot
 
+  function loadMe() {
+    return fetchJSON('api/me').then((me) => {
+      const el = $('sidebarUser');
+      el.textContent = me && me.nome ? me.nome : '';
+      el.title = me && me.nome ? `Conectado como ${me.nome}` : '';
+    }).catch(() => {});
+  }
+
   async function boot() {
     renderScreen(true);
+    loadMe();
     loadSchedule();
     try {
       await refreshExecucoes();
