@@ -1,0 +1,32 @@
+# Segredos: nunca vão para a imagem (chegam pelo env_file do Compose).
+.env
+.env.*
+
+# Ambiente local, build e dados
+.git
+.gitignore
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+.claude
+data
+logs
+temp_downloads
+dist
+build
+installer
+pw-browsers
+*.xlsx
+*.log
+
+# Não necessários na imagem
+tests
+mongo-init
+deploy.ps1
+.gitattributes
+*.md
+Dockerfile
+.dockerignore
+docker-compose*.yml
