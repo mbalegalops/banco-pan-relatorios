@@ -8,28 +8,25 @@ uma retentativa copia (no próprio S3) os relatórios reaproveitados da
 execução anterior para a sua pasta, que fica completa por si só."""
 
 import logging
-import os
-import time
 from pathlib import Path
 from typing import Optional
 
 import boto3
-from dotenv import load_dotenv
+from botocore.config import Config
 
-from modules.paths import APP_DIR
+from modules.config import agora, inteiro, texto
 
 logger = logging.getLogger(__name__)
 
-# Diferente de modules/login.py (que usa `dotenv_values()` para nunca
-# cachear, porque a GUI edita as credenciais do eLaw em runtime): aqui não
-# existe tela de editar credencial AWS, então basta popular `os.environ`
-# uma vez no import — `boto3.client(...)` já lê AWS_ACCESS_KEY_ID/
-# AWS_SECRET_ACCESS_KEY/AWS_REGION de lá sozinho, sem precisar passar nada
-# explícito.
-load_dotenv(APP_DIR / ".env")
+# `boto3.client(...)` lê AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY do
+# ambiente sozinho; a região vem de AWS_REGION.
+S3_BUCKET = texto("S3_BUCKET", "mascarenhas-lake")
+S3_PREFIX_BASE = texto("S3_PREFIX_BASE", "operacional/orquestra/banco-pan/relatorios")
 
-S3_BUCKET = "mascarenhas-lake"
-S3_PREFIX_BASE = "operacional/orquestra/banco-pan/relatorios"
+# Validade das URLs pré-assinadas de download (segundos).
+DOWNLOAD_URL_TTL_S = inteiro("DOWNLOAD_URL_TTL_S", 600)
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 _client = None
 
@@ -37,14 +34,20 @@ _client = None
 def _s3():
     global _client
     if _client is None:
-        _client = boto3.client("s3", region_name=os.environ.get("AWS_REGION"))
+        # SigV4 + endpoint regional: o padrão do boto3 pode assinar URLs
+        # pré-assinadas com SigV2, recusada em regiões novas.
+        _client = boto3.client(
+            "s3",
+            region_name=texto("AWS_REGION") or None,
+            config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
+        )
     return _client
 
 
 def pasta_do_dia() -> str:
-    """Retorna `AAAA-MM-DD` de hoje — o "subdiretório" (na verdade só um
-    prefixo de chave) onde os relatórios do dia ficam no S3."""
-    return time.strftime("%Y-%m-%d")
+    """Retorna `AAAA-MM-DD` de hoje (fuso da aplicação) — o "subdiretório"
+    (na verdade só um prefixo de chave) onde os relatórios do dia ficam no S3."""
+    return agora().strftime("%Y-%m-%d")
 
 
 def pasta_da_execucao(run_id: int, dia: Optional[str] = None) -> str:
@@ -83,18 +86,26 @@ def enviar_relatorio(caminho_local: Path, pasta: str) -> str:
     return chave
 
 
-def baixar_para_local(chave: str, destino: Path) -> Path:
-    """Baixa um objeto do S3 para o caminho local `destino` — usado para
-    abrir o relatório localmente (ex.: no Excel)."""
-    destino.parent.mkdir(parents=True, exist_ok=True)
-    _s3().download_file(S3_BUCKET, chave, str(destino))
-    return destino
+def url_download(chave: str, ttl_s: Optional[int] = None) -> str:
+    """URL pré-assinada (GET) para o navegador baixar o relatório direto do
+    S3. Os relatórios passam de 25 MiB (até centenas de MiB) e não cabem nos
+    limites do proxy do Maestro (60 s por requisição, 15 s sem dados)."""
+    nome_arquivo = chave.rsplit("/", 1)[-1].replace('"', "")
+    return _s3().generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": S3_BUCKET,
+            "Key": chave,
+            "ResponseContentDisposition": f'attachment; filename="{nome_arquivo}"',
+            "ResponseContentType": XLSX_MIME,
+        },
+        ExpiresIn=ttl_s or DOWNLOAD_URL_TTL_S,
+    )
 
 
 def obter_bytes(chave: str) -> bytes:
-    """Lê um objeto do S3 direto para memória — usado pela rota de download
-    do painel web, que serve o arquivo como resposta HTTP sem precisar
-    passar por um arquivo temporário local."""
+    """Lê um objeto pequeno do S3 direto para memória (ex.: log de uma
+    execução, dezenas de KiB). Relatórios usam `url_download`."""
     return _s3().get_object(Bucket=S3_BUCKET, Key=chave)["Body"].read()
 
 

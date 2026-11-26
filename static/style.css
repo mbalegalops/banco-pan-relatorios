@@ -157,6 +157,15 @@ svg { display: block; flex-shrink: 0; }
   font-size: 11px;
   color: #9ca3af;
 }
+.sidebar-user {
+  margin-bottom: 4px;
+  color: #e5e7eb;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-user:empty { display: none; }
 
 .main { display: flex; flex-direction: column; min-width: 0; }
 
@@ -265,7 +274,6 @@ h1 { font-size: 17px; font-weight: 800; text-transform: uppercase; margin: 0; le
 
 /* ---------- Alerts ---------- */
 
-.alert-text { flex: 1; min-width: 0; }
 .alert {
   display: flex;
   align-items: center;
@@ -276,7 +284,6 @@ h1 { font-size: 17px; font-weight: 800; text-transform: uppercase; margin: 0; le
   border-radius: 2px;
   font-size: 12.5px;
 }
-.alert-info { background: var(--azul-bg); color: var(--azul-fg); border-color: var(--azul-dot); }
 .alert-warn { background: var(--ambar-bg); color: var(--ambar-fg); border-color: var(--ambar-dot); }
 .alert-error { background: var(--vermelho-bg); color: var(--vermelho-fg); border-color: var(--vermelho-dot); }
 

@@ -6,16 +6,15 @@ Mantém a mesma interface pública que a versão SQLite (list_runs,
 create_run_record, finish_run_record, get_run) para não exigir mudanças
 no restante do app (web.py)."""
 
-import getpass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from dotenv import dotenv_values
-from pymongo import MongoClient, ReturnDocument
+from pymongo import ASCENDING, MongoClient, ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
-from modules.paths import APP_DIR
+from modules.config import agora, obrigatorio
 
-ENV_FILE = APP_DIR / ".env"
+USUARIO_DESCONHECIDO = "-"
 
 _client: Optional[MongoClient] = None
 _db = None
@@ -24,18 +23,101 @@ _db = None
 def _database():
     global _client, _db
     if _db is None:
-        mongo_uri = dotenv_values(ENV_FILE).get("MONGO_URI")
-        if not mongo_uri:
-            raise RuntimeError(
-                "MONGO_URI não configurada no .env — necessária para o histórico de execuções.")
-        _client = MongoClient(mongo_uri)
+        _client = MongoClient(
+            obrigatorio("MONGO_URI"),
+            serverSelectionTimeoutMS=5000,
+            tz_aware=False,
+        )
         _db = _client.get_default_database()
     return _db
+
+
+def ping(timeout_ms: int = 2000) -> None:
+    """Confirma que o MongoDB responde (usado pelo healthcheck)."""
+    _database().client.admin.command("ping", maxTimeMS=timeout_ms)
+
+
+# Disparos de agenda já reivindicados ficam guardados por 30 dias (TTL).
+DISPAROS_TTL_S = 30 * 24 * 3600
 
 
 def init_db() -> None:
     db = _database()
     db.runs.create_index("status")
+    db.schedule_fires.create_index(
+        [("claimed_at", ASCENDING)], expireAfterSeconds=DISPAROS_TTL_S, name="ttl_claimed_at")
+
+
+def _utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ============================================================ Instância única
+# O app pode estar aberto em mais de um lugar ao mesmo tempo (ex.: container
+# reiniciando, instalação desktop antiga ainda aberta) usando o mesmo MongoDB.
+# Duas travas evitam execuções duplicadas:
+# - `schedule_fires`: cada ocorrência de uma agenda (agenda + horário
+#   agendado) só pode ser reivindicada uma vez (_id único).
+# - `locks/execucao`: no máximo uma execução no eLaw por vez, entre todas as
+#   instâncias, com lease renovado pelo worker (expira sozinho se o
+#   processo morrer).
+
+
+def reivindicar_disparo(schedule_id: str, horario_agendado: datetime, instancia: str) -> bool:
+    """True se esta instância ganhou o disparo `horario_agendado` da agenda;
+    False se outra já o reivindicou."""
+    try:
+        _database().schedule_fires.insert_one({
+            "_id": f"{schedule_id}:{horario_agendado.isoformat()}",
+            "schedule_id": schedule_id,
+            "scheduled_for": horario_agendado.isoformat(),
+            "instance": instancia,
+            "claimed_at": _utc(),
+        })
+        return True
+    except DuplicateKeyError:
+        return False
+
+
+LOCK_EXECUCAO = "execucao"
+
+
+def adquirir_lock_execucao(holder: str, ttl_s: int, info: Optional[dict] = None) -> bool:
+    """Tenta adquirir o lock global de execução. Falha (False) se outra
+    instância o detém e o lease ainda não expirou."""
+    agora_utc = _utc()
+    try:
+        _database().locks.find_one_and_update(
+            {"_id": LOCK_EXECUCAO, "$or": [{"expires_at": {"$lt": agora_utc}}, {"holder": holder}]},
+            {"$set": {
+                "holder": holder,
+                "acquired_at": agora_utc,
+                "expires_at": agora_utc + timedelta(seconds=ttl_s),
+                "info": info or {},
+            }},
+            upsert=True,
+        )
+        return True
+    except DuplicateKeyError:
+        return False
+
+
+def renovar_lock_execucao(holder: str, ttl_s: int) -> bool:
+    resultado = _database().locks.update_one(
+        {"_id": LOCK_EXECUCAO, "holder": holder},
+        {"$set": {"expires_at": _utc() + timedelta(seconds=ttl_s)}},
+    )
+    return resultado.matched_count == 1
+
+
+def liberar_lock_execucao(holder: str) -> None:
+    _database().locks.delete_one({"_id": LOCK_EXECUCAO, "holder": holder})
+
+
+def lock_execucao_atual() -> Optional[dict]:
+    """Lock vigente (não expirado), ou None."""
+    doc = _database().locks.find_one({"_id": LOCK_EXECUCAO, "expires_at": {"$gte": _utc()}})
+    return doc
 
 
 def _proximo_id(db) -> int:
@@ -55,14 +137,13 @@ def create_run_record(
     usuario: Optional[str] = None,
     modo: str = "retentar",
     retentativa_de: Optional[int] = None,
+    usuario_id: Optional[str] = None,
 ) -> int:
     db = _database()
     run_id = _proximo_id(db)
-    if usuario is None:
-        usuario = getpass.getuser()
     db.runs.insert_one({
         "_id": run_id,
-        "started_at": datetime.now().isoformat(timespec="seconds"),
+        "started_at": agora().isoformat(timespec="seconds"),
         "finished_at": None,
         "status": "running",
         "downloads": {},
@@ -71,7 +152,9 @@ def create_run_record(
         # execução cair ou for cancelada antes de baixar.
         "report_ids": {},
         "error": None,
-        "usuario": usuario,
+        "usuario": usuario or USUARIO_DESCONHECIDO,
+        # Id do usuário no Maestro (X-Maestro-User-Id); None em agendamentos.
+        "usuario_id": usuario_id,
         "log_uri": None,
         "modo": modo,
         "retentativa_de": retentativa_de,
@@ -116,7 +199,7 @@ def finish_run_record(
     db.runs.update_one(
         {"_id": run_id},
         {"$set": {
-            "finished_at": datetime.now().isoformat(timespec="seconds"),
+            "finished_at": agora().isoformat(timespec="seconds"),
             "status": status,
             "downloads": downloads,
             "error": error,
@@ -136,7 +219,7 @@ def cancelar_execucoes_em_andamento() -> int:
         {"status": "running"},
         {"$set": {
             "status": "cancelled",
-            "finished_at": datetime.now().isoformat(timespec="seconds"),
+            "finished_at": agora().isoformat(timespec="seconds"),
             "error": "Cancelada por script de manutenção.",
         }},
     )
@@ -206,12 +289,31 @@ def ultima_execucao(excluir_id: Optional[int] = None) -> Optional[dict]:
 
 # ===================================================================== Agendas
 
+# `days` usa 0=segunda..6=domingo (mesma ordem da interface). A expressão
+# cron grava os dias por NOME: o APScheduler 3 numera day_of_week com
+# 0=segunda (diferente do cron Unix, 0=domingo), e a conversão numérica
+# antiga ((d + 1) % 7) deslocava a agenda um dia (seg-sex virava ter-sáb).
+NOMES_DIAS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def cron_expression(hour: int, minute: int, days: list[int]) -> str:
+    dias = ",".join(NOMES_DIAS[d] for d in sorted(set(days))) if days else "*"
+    return f"{int(minute)} {int(hour)} * * {dias}"
+
+
+def corrigir_cron(schedule_id: str, cron: str) -> None:
+    """Regrava a expressão cron de uma agenda (ver `cron_expression`)."""
+    from bson.objectid import ObjectId
+    _database().schedules.update_one({"_id": ObjectId(schedule_id)}, {"$set": {"cron_expression": cron}})
+
 
 def create_schedule(
     hour: int,
     minute: int,
     days: list[int],
     enabled: bool = True,
+    created_by: Optional[str] = None,
+    created_by_id: Optional[str] = None,
 ) -> str:
     """Cria novo agendamento e retorna seu ID.
 
@@ -227,19 +329,17 @@ def create_schedule(
     db = _database()
     from bson.objectid import ObjectId
 
-    # Converte dias para expressão cron (0=seg..6=dom em cron, onde 0=dom..6=sab)
-    cron_days = ",".join(str((d + 1) % 7) for d in days) if days else "*"
-    cron_expression = f"{minute} {hour} * * {cron_days}"
 
     schedule = {
         "_id": ObjectId(),
         "hour": hour,
         "minute": minute,
         "days": days,
-        "cron_expression": cron_expression,
+        "cron_expression": cron_expression(hour, minute, days),
         "enabled": enabled,
-        "created_at": datetime.now().isoformat(timespec="seconds"),
-        "created_by": getpass.getuser(),
+        "created_at": agora().isoformat(timespec="seconds"),
+        "created_by": created_by or USUARIO_DESCONHECIDO,
+        "created_by_id": created_by_id,
         "last_run_at": None,
         "next_run_at": None,
         "last_status": None,
@@ -255,6 +355,8 @@ def update_schedule(
     minute: Optional[int] = None,
     days: Optional[list[int]] = None,
     enabled: Optional[bool] = None,
+    updated_by: Optional[str] = None,
+    updated_by_id: Optional[str] = None,
 ) -> None:
     """Atualiza agendamento existente.
 
@@ -285,15 +387,20 @@ def update_schedule(
         updates["minute"] = minute
     if days is not None:
         updates["days"] = days
-        # Regenera expressão cron com valores atuais ou novos
-        new_hour = hour if hour is not None else doc.get("hour", 0)
-        new_minute = minute if minute is not None else doc.get("minute", 0)
-        cron_days = ",".join(str((d + 1) % 7) for d in days) if days else "*"
-        updates["cron_expression"] = f"{new_minute} {new_hour} * * {cron_days}"
+    if hour is not None or minute is not None or days is not None:
+        # Regenera a expressão cron com os valores novos ou atuais.
+        updates["cron_expression"] = cron_expression(
+            hour if hour is not None else doc.get("hour", 0),
+            minute if minute is not None else doc.get("minute", 0),
+            days if days is not None else doc.get("days") or [],
+        )
     if enabled is not None:
         updates["enabled"] = enabled
 
     if updates:
+        updates["updated_at"] = agora().isoformat(timespec="seconds")
+        updates["updated_by"] = updated_by or USUARIO_DESCONHECIDO
+        updates["updated_by_id"] = updated_by_id
         db.schedules.update_one({"_id": ObjectId(schedule_id)}, {"$set": updates})
 
 

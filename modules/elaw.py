@@ -2,9 +2,10 @@
 filtros, execução da busca e exportação para Excel."""
 
 import logging
-import time
 
 from playwright.sync_api import Page
+
+from modules.config import agora
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +98,7 @@ def exportar_pauta_geral(page: Page) -> str:
     logger.info(f"Exportando relatório '{PAUTA_GERAL_NOME}' para Excel...")
     page.goto(PAUTA_GERAL_URL, wait_until="domcontentloaded")
 
-    ano_atual = time.strftime("%Y")
+    ano_atual = agora().strftime("%Y")
 
     data_from = page.locator('//*[@id="tabSearchTab:dataFrom_input"]')
     data_from.fill("")

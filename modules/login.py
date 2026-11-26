@@ -1,32 +1,23 @@
-"""Login no elaw (Banco Pan)."""
+"""Login no elaw (Banco Pan).
+
+As credenciais vêm de modules/credenciais.py (MongoDB, senha cifrada)."""
 
 import logging
 import time
-from dataclasses import dataclass
-from datetime import datetime
-from pathlib import Path
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from dotenv import dotenv_values, set_key
 from playwright.sync_api import Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from modules.paths import APP_DIR
+from modules.config import agora
+from modules.paths import SCREENSHOTS_DIR
 
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://bancopan.elaw.com.br"
-SCREENSHOTS_DIR = Path("logs") / "screenshots"
 MAX_ATTEMPTS = 5
 RETRY_DELAY = 2.0
-
-# As credenciais ficam num .env ao lado do .exe (ou da raiz do projeto em
-# dev - ver modules/paths.py), editável pelo painel web em "Credenciais"
-# sem precisar reconstruir/reinstalar o app. Lido via `dotenv_values` (não
-# `load_dotenv` + `os.getenv`) para nunca depender de estado em cache: cada
-# chamada reflete o arquivo como ele está agora, mesmo logo após uma edição
-# salva na mesma execução do servidor.
-ENV_FILE = APP_DIR / ".env"
 
 
 class LoginError(Exception):
@@ -40,35 +31,9 @@ class SessionExpiredError(LoginError):
 @dataclass(frozen=True)
 class LoginConfig:
     email: str
-    password: str
+    # repr=False: a senha nunca aparece em logs/tracebacks.
+    password: str = field(repr=False)
     base_url: str = BASE_URL
-
-    @classmethod
-    def from_env(cls) -> "LoginConfig":
-        valores = dotenv_values(ENV_FILE)
-        email = valores.get("EMAIL")
-        password = valores.get("PASS")
-        if not email or not password:
-            raise LoginError(
-                "Credenciais do eLaw não configuradas. Configure em \"Credenciais\" no painel.")
-        return cls(email=email, password=password)
-
-
-def credenciais_atuais() -> tuple[str, bool]:
-    """Retorna (email, tem_senha) lidos do .env atual, sem nunca expor a
-    senha em si — usado para preencher o formulário de configuração."""
-    valores = dotenv_values(ENV_FILE)
-    return valores.get("EMAIL") or "", bool(valores.get("PASS"))
-
-
-def salvar_credenciais(email: str, password: Optional[str]) -> None:
-    """Grava EMAIL no .env e, se `password` for informado, também PASS —
-    preservando as demais variáveis já presentes. `password=None` mantém a
-    senha já salva (usado quando o usuário só quer trocar o e-mail)."""
-    ENV_FILE.touch(exist_ok=True)
-    set_key(str(ENV_FILE), "EMAIL", email)
-    if password:
-        set_key(str(ENV_FILE), "PASS", password)
 
 
 def _is_session_expired_error(page: Page) -> bool:
@@ -88,7 +53,7 @@ def _click_acessar_button(page: Page) -> None:
 def _capture_failure_screenshot(page: Page, stage: str) -> None:
     try:
         SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = agora().strftime("%Y%m%d_%H%M%S")
         path = SCREENSHOTS_DIR / f"{timestamp}_{stage}.png"
         page.screenshot(path=str(path), full_page=True)
         logger.info("Screenshot de diagnóstico salvo em: %s", path)

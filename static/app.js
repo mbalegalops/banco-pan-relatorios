@@ -30,6 +30,9 @@
     schedule: null,
     warnConfig: false,
     toastTimer: null,
+    // Log exibido na tela de detalhes: `live` = lido do servidor por
+    // polling incremental (offset); senão, carregado inteiro do S3.
+    log: { runId: null, offset: 0, live: false },
   };
 
   // ------------------------------------------------------------- shell
@@ -40,8 +43,8 @@
     <div class="app-shell">
       <aside class="sidebar">
         <div class="sidebar-brand">
-          <img class="brand-logo" src="/static/public/banco-pan-logo-crop.png" alt="Banco PAN">
-          <img class="brand-simbolo" src="/static/public/banco-pan-simbolo.png" alt="Banco PAN">
+          <img class="brand-logo" src="static/public/banco-pan-logo-crop.png" alt="Banco PAN">
+          <img class="brand-simbolo" src="static/public/banco-pan-simbolo.png" alt="Banco PAN">
         </div>
         <div class="sidebar-product">
           <div class="sidebar-product-label">Backoffice</div>
@@ -53,7 +56,10 @@
           <button class="nav-item" data-action="open-agenda">${ICONS.clock}<span>Agendamento</span></button>
           <button class="nav-item" data-action="open-credenciais">${ICONS.key}<span>Credenciais</span></button>
         </nav>
-        <div class="sidebar-footer">Automação eLaw · CPJ</div>
+        <div class="sidebar-footer">
+          <div class="sidebar-user" id="sidebarUser"></div>
+          <div>Automação eLaw · CPJ</div>
+        </div>
       </aside>
 
       <div class="main">
@@ -64,11 +70,6 @@
 
         <main class="content">
           <div class="container">
-            <div class="alert alert-info" id="updateBanner" hidden>
-              <span id="updateText" class="alert-text"></span>
-              <button class="btn btn-neutral btn-small" id="btnBaixarAtualizacao" data-action="baixar-atualizacao">Baixar e atualizar</button>
-              <button class="btn btn-neutral btn-small" data-action="checar-atualizacao">Verificar agora</button>
-            </div>
             <div class="alert alert-warn" id="warning" hidden></div>
             <div id="screen"></div>
           </div>
@@ -123,7 +124,7 @@
     });
   }
 
-  // Assinatura do estado visível. O WebSocket manda mensagens o tempo todo;
+  // Assinatura do estado visível. O polling traz o estado o tempo todo;
   // só redesenhamos quando algo mudou, senão os nós são recriados entre
   // mousedown e mouseup e os cliques se perdem.
   let lastKey = null;
@@ -137,7 +138,7 @@
     ]);
   }
 
-  // ------------------------------------------------------------- avisos e atualização
+  // ------------------------------------------------------------- avisos
 
   function renderWarning() {
     const msgs = [];
@@ -145,34 +146,6 @@
     const box = $('warning');
     box.hidden = msgs.length === 0;
     box.innerHTML = msgs.map((m) => `<div>${esc(m)}</div>`).join('');
-  }
-
-  function renderUpdate(data) {
-    const banner = $('updateBanner');
-    if (!data.internet_available || !data.available) {
-      banner.hidden = true;
-      return;
-    }
-    $('updateText').textContent = `A versão ${data.version} está disponível.${data.release_notes ? ' ' + data.release_notes : ''}`;
-    banner.hidden = false;
-  }
-
-  function checkUpdate() {
-    return fetchJSON('/api/update/check', { method: 'POST' }).then(renderUpdate)
-      .catch((err) => flash(err.message, 'error'));
-  }
-
-  function baixarAtualizacao(btn) {
-    btn.disabled = true;
-    btn.textContent = 'Baixando...';
-    fetchJSON('/api/update/download', { method: 'POST' })
-      .then(() => fetchJSON('/api/update/install', { method: 'POST' }))
-      .then(() => { $('updateText').textContent = 'Instalando atualização…'; })
-      .catch((err) => {
-        flash(err.message, 'error');
-        btn.disabled = false;
-        btn.textContent = 'Baixar e atualizar';
-      });
   }
 
   // ------------------------------------------------------------- tela: execuções
@@ -311,7 +284,7 @@
 
     // Relatórios prontos para baixar ficam logo abaixo do resumo.
     const relatorios = (r.relatorios || []).map((nome) => `
-      <a class="btn btn-neutral" href="/api/relatorios/${esc(r.id)}/${encodeURIComponent(nome)}" download="${esc(nome)}">${ICONS.download} ${esc(nome)}</a>`).join('');
+      <button class="btn btn-neutral" data-action="baixar-relatorio" data-id="${esc(r.id)}" data-nome="${esc(nome)}">${ICONS.download} ${esc(nome)}</button>`).join('');
     $('detailReports').innerHTML = relatorios;
 
     const erro = !isLive && status === 'error' && r.erro ? `<div class="msg-box">${esc(r.erro)}</div>` : '';
@@ -324,7 +297,7 @@
       </dl>
       ${erro}`;
 
-    $('btnAbrir').href = `/api/logs/${r.id}/download`;
+    $('btnAbrir').href = `api/logs/${r.id}/download`;
   }
 
   function renderLogLines(container, linhas) {
@@ -344,10 +317,16 @@
     if (!logBox) return;
     logBox.innerHTML = '';
     const id = state.selectedId;
-    if (sameId(id, state.liveId)) return; // logs ao vivo chegam pelo WebSocket
+    if (sameId(id, state.liveId) && state.running) {
+      // Execução em andamento: as linhas chegam pelo polling, a partir do início.
+      state.log = { runId: id, offset: 0, live: true };
+      pollNow();
+      return;
+    }
+    state.log = { runId: id, offset: 0, live: false };
 
     let data = null;
-    try { data = await fetchJSON(`/api/logs/${id}`); } catch (e) {}
+    try { data = await fetchJSON(`api/logs/${id}`); } catch (e) {}
     if (!sameId(id, state.selectedId) || !$('logBox')) return; // usuário trocou de tela no meio
     if (!data || !data.encontrado) {
       logBox.innerHTML = '<div class="log-line"><span class="log-msg">Log não encontrado para essa execução.</span></div>';
@@ -355,6 +334,21 @@
     }
     renderLogLines(logBox, data.linhas);
     logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  // O arquivo vem direto do S3 (URL pré-assinada): relatórios grandes não
+  // passam pelo proxy do Maestro.
+  async function baixarRelatorio(btn) {
+    const { id, nome } = btn.dataset;
+    btn.disabled = true;
+    try {
+      const data = await fetchJSON(`api/relatorios/${encodeURIComponent(id)}/${encodeURIComponent(nome)}`);
+      window.location.assign(data.url);
+    } catch (e) {
+      flash(e.message, 'error');
+    } finally {
+      setTimeout(() => { btn.disabled = false; }, 1500);
+    }
   }
 
   function copiarLogs() {
@@ -427,7 +421,7 @@
   // ------------------------------------------------------------- dados
 
   async function refreshExecucoes() {
-    const data = await fetchJSON('/api/execucoes');
+    const data = await fetchJSON('api/execucoes');
     state.execucoes = data.execucoes;
     state.liveId = data.live_execucao_id;
     state.running = data.running;
@@ -437,7 +431,7 @@
   }
 
   function loadSchedule() {
-    return fetchJSON('/api/schedules').then((data) => {
+    return fetchJSON('api/schedules').then((data) => {
       const schedules = data.schedules || [];
       state.schedule = schedules.length > 0 ? schedules[0] : null;
     }).catch(() => {
@@ -478,7 +472,7 @@
   async function openCredenciais() {
     let data;
     try {
-      data = await fetchJSON('/api/credenciais');
+      data = await fetchJSON('api/credenciais');
     } catch (e) {
       flash(e.message, 'error');
       return;
@@ -489,7 +483,8 @@
         <button class="modal-close" data-action="close-modal" title="Fechar">${ICONS.close}</button>
       </div>
       <div class="modal-body">
-        <p class="modal-subtle">Usadas pelo robô para fazer login automaticamente no eLaw. Ficam salvas só nesta máquina.</p>
+        <p class="modal-subtle">Usadas pelo robô para fazer login automaticamente no eLaw, inclusive nos agendamentos. Ficam salvas no servidor, com a senha cifrada, e valem para todos os usuários.</p>
+        ${data.atualizado_por ? `<p class="modal-subtle">Última alteração: ${esc(data.atualizado_por)}${data.atualizado_em ? ' em ' + esc(data.atualizado_em) : ''}.</p>` : ''}
         <label class="field-label" for="credEmail">E-mail</label>
         <input type="text" id="credEmail" class="field" value="${esc(data.email || '')}">
         <label class="field-label" for="credSenha">Senha</label>
@@ -524,7 +519,7 @@
         credError.textContent = 'Preencha o e-mail.';
         return;
       }
-      fetchJSON('/api/credenciais', {
+      fetchJSON('api/credenciais', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, senha: senha || null }),
@@ -612,7 +607,7 @@
 
       const atual = state.schedule;
       const method = atual ? 'PUT' : 'POST';
-      const url = atual ? `/api/schedules/${atual._id}` : '/api/schedules';
+      const url = atual ? `api/schedules/${atual._id}` : 'api/schedules';
       fetchJSON(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
@@ -664,7 +659,7 @@
   async function escolherModoExecucao() {
     let ret = null;
     try {
-      ret = await fetchJSON('/api/retentativa');
+      ret = await fetchJSON('api/retentativa');
     } catch (e) {
       flash(e.message, 'error');
       ret = null;
@@ -709,7 +704,7 @@
     const sim = await askYesNo('Cancelar execução', 'Cancelar a execução em andamento? Isso fecha o navegador e interrompe tudo que estiver rodando agora.');
     if (!sim) return;
     try {
-      await fetchJSON('/api/cancelar', { method: 'POST' });
+      await fetchJSON('api/cancelar', { method: 'POST' });
       flash('Cancelamento solicitado, aguarde a interrupção...', 'warn');
     } catch (e) {
       flash(e.message, 'error');
@@ -725,7 +720,7 @@
     if (!escolha) return;
     let novoId;
     try {
-      const data = await fetchJSON('/api/executar', {
+      const data = await fetchJSON('api/executar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(escolha),
@@ -766,9 +761,8 @@
       case 'atualizar':
         refreshExecucoes().catch((e) => flash(e.message, 'error'));
         break;
-      case 'checar-atualizacao': checkUpdate(); break;
-      case 'baixar-atualizacao': baixarAtualizacao(el); break;
       case 'copiar-logs': copiarLogs(); break;
+      case 'baixar-relatorio': baixarRelatorio(el); break;
       case 'close-modal': closeModal(); break;
       default: break;
     }
@@ -778,72 +772,121 @@
     if (event.key === 'Escape' && modalRoot.innerHTML) closeModal();
   });
 
-  // ------------------------------------------------------------- websocket
+  // ------------------------------------------------------------- polling
+  // O proxy do Maestro não suporta WebSocket/SSE/streaming: o estado da
+  // execução e as linhas novas do log vêm de GET api/ao-vivo, sempre em
+  // requisições curtas.
 
-  function connectWs() {
-    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  const POLL_RUNNING_MS = 1500;
+  const POLL_IDLE_MS = 10000;
+  const POLL_HIDDEN_MS = 15000;
+  const POLL_MAX_LINHAS = 2000;
 
-    ws.onopen = () => {
-      // Ao reconectar, o servidor reenvia o buffer ao vivo inteiro: limpa o
-      // log da execução ao vivo para não duplicar linhas.
-      if (state.screen === 'detail' && sameId(state.selectedId, state.liveId)) {
-        const logBox = $('logBox');
-        if (logBox) logBox.innerHTML = '';
-      }
-    };
+  let pollTimer = null;
+  let pollInFlight = false;
+  let pollAgain = false;
 
-    ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      const wasRunning = state.running;
-      const prevLive = state.liveId;
-      state.liveId = data.live_execucao_id;
-      state.running = data.running;
-
-      if (data.novas_linhas && data.novas_linhas.length
-          && state.screen === 'detail' && sameId(state.selectedId, state.liveId)) {
-        const logBox = $('logBox');
-        if (logBox) {
-          const estavaNoFim = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 4;
-          renderLogLines(logBox, data.novas_linhas);
-          if (estavaNoFim) logBox.scrollTop = logBox.scrollHeight;
-        }
-      }
-
-      if (state.liveId != null && data.live_downloads) {
-        const r = findExec(state.liveId);
-        if (r) {
-          const nomes = Object.keys(data.live_downloads);
-          if (nomes.length && nomes.some((n) => !(r.relatorios || []).includes(n))) {
-            r.relatorios = nomes;
-          }
-        }
-      }
-
-      if (wasRunning && !state.running) {
-        // Atualiza botão e topo já, mesmo que o refresh falhe logo em seguida.
-        renderScreen();
-        refreshExecucoes().then(() => {
-          // Recarrega os logs completos só se a execução que terminou estava aberta.
-          if (state.screen === 'detail' && sameId(state.selectedId, prevLive)) renderScreen(true);
-        }).catch(() => {});
-      } else if (stateKey() !== lastKey) {
-        renderScreen();
-      }
-    };
-
-    ws.onclose = () => setTimeout(connectWs, 1000);
-    ws.onerror = () => ws.close();
+  function appendLiveLines(linhas) {
+    const logBox = $('logBox');
+    if (!logBox || !linhas.length) return;
+    const estavaNoFim = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 4;
+    renderLogLines(logBox, linhas);
+    if (estavaNoFim) logBox.scrollTop = logBox.scrollHeight;
   }
+
+  // Retorna true se ainda há linhas pendentes (pedir de novo já).
+  async function poll() {
+    const pedido = { ...state.log };
+    const querLog = pedido.live && state.screen === 'detail' && sameId(pedido.runId, state.selectedId);
+    const qs = querLog ? `?run_id=${encodeURIComponent(pedido.runId)}&offset=${pedido.offset}` : '';
+    const data = await fetchJSON(`api/ao-vivo${qs}`);
+
+    const wasRunning = state.running;
+    const prevLive = state.liveId;
+    state.liveId = data.live_execucao_id;
+    state.running = data.running;
+
+    let maisLinhas = false;
+    // Só aplica se o log exibido ainda é o mesmo do pedido (o usuário pode
+    // ter trocado de tela ou recarregado o log enquanto a resposta vinha).
+    if (querLog && data.buffer && state.log.live
+        && sameId(state.log.runId, pedido.runId) && state.log.offset === pedido.offset) {
+      appendLiveLines(data.linhas || []);
+      state.log.offset = data.offset;
+      maisLinhas = (data.linhas || []).length >= POLL_MAX_LINHAS;
+    }
+
+    if (state.liveId != null && data.live_downloads) {
+      const r = findExec(state.liveId);
+      if (r) {
+        const nomes = Object.keys(data.live_downloads);
+        if (nomes.length && nomes.some((n) => !(r.relatorios || []).includes(n))) {
+          r.relatorios = nomes;
+        }
+      }
+    }
+
+    if (wasRunning && !state.running) {
+      // Atualiza botão e topo já, mesmo que o refresh falhe logo em seguida.
+      renderScreen();
+      refreshExecucoes().then(() => {
+        // Recarrega o log completo (do S3) se a execução que terminou estava aberta.
+        if (state.screen === 'detail' && sameId(state.selectedId, prevLive)) renderScreen(true);
+      }).catch(() => {});
+    } else if (!wasRunning && state.running && !findExec(state.liveId)) {
+      // Execução iniciada em outra aba/por agendamento: traz para a lista.
+      refreshExecucoes().catch(() => {});
+    } else if (stateKey() !== lastKey) {
+      renderScreen();
+    }
+    return maisLinhas;
+  }
+
+  async function pollLoop() {
+    pollInFlight = true;
+    let mais = false;
+    try {
+      mais = await poll();
+    } catch (e) {
+      // Falha transitória: tenta de novo no próximo ciclo.
+    } finally {
+      pollInFlight = false;
+      let delay = state.running ? POLL_RUNNING_MS : POLL_IDLE_MS;
+      if (document.hidden) delay = POLL_HIDDEN_MS;
+      if (mais || pollAgain) delay = 0;
+      pollAgain = false;
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(pollLoop, delay);
+    }
+  }
+
+  function pollNow() {
+    if (pollInFlight) {
+      pollAgain = true;
+      return;
+    }
+    clearTimeout(pollTimer);
+    pollLoop();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollNow();
+  });
 
   // ------------------------------------------------------------- boot
 
+  function loadMe() {
+    return fetchJSON('api/me').then((me) => {
+      const el = $('sidebarUser');
+      el.textContent = me && me.nome ? me.nome : '';
+      el.title = me && me.nome ? `Conectado como ${me.nome}` : '';
+    }).catch(() => {});
+  }
+
   async function boot() {
     renderScreen(true);
-    // Falha ao verificar atualizações não é mostrada ao usuário.
-    fetchJSON('/api/update').then(renderUpdate).catch(() => {});
+    loadMe();
     loadSchedule();
-    connectWs();
     try {
       await refreshExecucoes();
     } catch (e) {
@@ -852,6 +895,7 @@
     // Abre a tela de detalhes se a URL trouxer ?execucao=<id> (ex.: ao recarregar).
     const r = execucaoDaUrl();
     if (r) goDetail(r.id, false);
+    pollNow();
   }
 
   boot();

@@ -14,7 +14,7 @@ import modules.storage as storage
 from modules.browser import SessaoElaw
 from modules.cancel import checar_cancelamento
 from modules.elaw import PAUTA_GERAL_NOME, REPORT_NAMES
-from modules.login import LoginConfig
+import modules.credenciais as credenciais
 from modules.progress import OnReport, OnStep, emit_report
 from modules.retentativa import PlanoRetentativa, planejar
 from pesquisar import pesquisar
@@ -103,7 +103,7 @@ def executar(
         logger.info("Nada a gerar nem a baixar — navegador não será aberto.")
         return resultado
 
-    config = LoginConfig.from_env()
+    config = credenciais.login_config()
 
     with sync_playwright() as p:
         # on_sessao é chamado dentro do construtor, antes do login, para que

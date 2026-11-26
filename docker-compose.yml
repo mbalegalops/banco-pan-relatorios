@@ -1,0 +1,95 @@
+# Relatórios · Pan na VPS do Pan (/opt/pan-relatorios), atrás do Maestro.
+#
+# Fluxo: Maestro -> Traefik da VPS -> 127.0.0.1:18081 (só loopback) ->
+# container:8080. O peer visto pelo app é o gateway da rede "web" abaixo
+# (IPAM fixo), único IP aceito em TRUSTED_PROXY_CIDRS.
+#
+# O MongoDB roda neste mesmo Compose, numa rede interna (sem saída para a
+# internet e sem porta publicada): só o app o alcança.
+#
+# Todas as variáveis vêm do .env deste diretório (env_file e interpolação),
+# nunca da imagem. Ver .env.example.
+name: pan-relatorios
+
+services:
+  pan-relatorios:
+    image: "${PAN_IMAGE:?defina PAN_IMAGE no .env}"
+    container_name: pan-relatorios
+    env_file: .env
+    environment:
+      # Padrão: exatamente o gateway da rede "web" (/32), nunca a sub-rede.
+      TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-${PAN_GATEWAY:-172.16.3.1}/32}
+      DATA_DIR: /data
+      # Monta a URI a partir das variáveis do Mongo deste Compose (a senha
+      # fica só no .env). Sobrescreve qualquer MONGO_URI do env_file.
+      MONGO_URI: mongodb://${MONGO_APP_USER:-relatorios}:${MONGO_APP_PASSWORD:?defina MONGO_APP_PASSWORD no .env}@mongo:27017/relatorios?authSource=relatorios
+    ports:
+      - "127.0.0.1:${PAN_HOST_PORT:-18081}:8080"
+    volumes:
+      - pan-relatorios-data:/data
+    networks:
+      - web
+      - db
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+    init: true
+    shm_size: 1gb
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  mongo:
+    image: mongo:8.2
+    container_name: pan-relatorios-mongo
+    restart: unless-stopped
+    command: ["mongod", "--bind_ip_all", "--auth"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?defina MONGO_ROOT_PASSWORD no .env}
+      # Lidas pelo script de init (cria o usuário do app com readWrite só em "relatorios").
+      MONGO_APP_USER: ${MONGO_APP_USER:-relatorios}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD:?defina MONGO_APP_PASSWORD no .env}
+    volumes:
+      - pan-relatorios-mongo:/data/db
+      - ./mongo-init/01-usuario-app.sh:/docker-entrypoint-initdb.d/01-usuario-app.sh:ro
+    networks:
+      - db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' | grep -q 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  # Com saída para a internet (eLaw, S3). Sub-rede fixa que não conflita com
+  # as do pan-faturas (172.16.1.0/24 e 172.16.2.0/24).
+  web:
+    name: pan-relatorios
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${PAN_SUBNET:-172.16.3.0/24}
+          gateway: ${PAN_GATEWAY:-172.16.3.1}
+  # Só app <-> mongo, sem rota para fora.
+  db:
+    name: pan-relatorios-db
+    driver: bridge
+    internal: true
+
+volumes:
+  # Persistentes. Nunca remover com `down -v`.
+  pan-relatorios-data:
+    name: pan-relatorios-data
+  pan-relatorios-mongo:
+    name: pan-relatorios-mongo
