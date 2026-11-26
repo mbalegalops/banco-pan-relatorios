@@ -56,6 +56,10 @@ class Scheduler:
 
         self._load_schedules()
 
+    @property
+    def ativo(self) -> bool:
+        return self.scheduler is not None and self.scheduler.running
+
     def stop(self) -> None:
         """Para o scheduler."""
         if self.scheduler is not None:

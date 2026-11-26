@@ -1,20 +1,24 @@
 """Servidor web (FastAPI) do painel de Relatórios.
 
-Substitui a GUI Tkinter (gui.py, removido) — mesmo desenho usado no
-Checagem (checagem/web.py): a orquestração (thread de trabalho, log por
-execução, cancelamento cooperativo) fica aqui; a lógica de automação
-(pipeline.py, pesquisar.py, modules/*) não muda nada, só a camada de
-apresentação."""
+Roda como ferramenta privada do Maestro: o proxy preserva o prefixo
+`MAESTRO_BASE_PATH` (ex.: /aplicacoes/pan-relatorios), então index, /static,
+todas as /api e os downloads ficam sob ele. Fora do prefixo só existem as
+rotas de health do próprio container.
+
+A orquestração (thread de trabalho, log por execução, cancelamento
+cooperativo) fica aqui; a lógica de automação fica em pipeline.py,
+pesquisar.py e modules/*."""
 
 import logging
+import mimetypes
 import re
 import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, Response
+from fastapi import APIRouter, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 import modules.history as history
@@ -25,7 +29,7 @@ from modules.retentativa import planejar
 from modules.browser import SessaoElaw
 from modules.cancel import ExecucaoCancelada
 from modules.login import credenciais_atuais, salvar_credenciais
-from modules.config import agora, booleano, texto
+from modules.config import BASE_PATH, agora, booleano, texto
 from modules.paths import RUN_LOGS_DIR
 
 logging.basicConfig(level=logging.INFO,
@@ -35,6 +39,12 @@ logger = logging.getLogger(__name__)
 LOGS_DIR = RUN_LOGS_DIR
 
 STATIC_DIR = Path(__file__).parent / "static"
+
+# MIME explícito: imagens slim podem não ter /etc/mime.types, e o navegador
+# recusa módulo/estilo servido como text/plain.
+mimetypes.add_type("text/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+mimetypes.add_type("image/x-icon", ".ico")
 
 WS_TICK_S = 0.35
 _LOG_LINE_RE = re.compile(r"^(.*?) \[(\w+)\] (.*)$")
@@ -112,7 +122,16 @@ class ServerState:
 state = ServerState()
 scheduler: Optional[scheduler_module.Scheduler] = None
 
-app = FastAPI(title="Relatórios · Pan")
+# redirect_slashes=False: o proxy do Maestro recusa `Location` fora do
+# prefixo/origem; nenhum redirect automático deve ser gerado.
+app = FastAPI(
+    title="Relatórios · Pan",
+    redirect_slashes=False,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
+router = APIRouter(prefix=BASE_PATH)
 
 
 @app.middleware("http")
@@ -121,7 +140,7 @@ async def _no_cache_static(request: Request, call_next):
     execuções do app — sem isso, uma atualização do app.js pode não surtir
     efeito até um hard-refresh manual (Ctrl+F5)."""
     response = await call_next(request)
-    if request.url.path == "/" or request.url.path.startswith("/static/"):
+    if request.url.path.startswith(BASE_PATH):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -252,7 +271,7 @@ def iniciar_execucao(
     return _start_run(usuario=usuario, modo=modo, execucao_id=execucao_id)
 
 
-@app.post("/api/executar")
+@router.post("/api/executar")
 def api_executar(payload: dict | None = None) -> dict:
     payload = payload or {}
     modo = payload.get("modo", "retentar")
@@ -265,7 +284,7 @@ def api_executar(payload: dict | None = None) -> dict:
     return iniciar_execucao(modo=modo, execucao_id=execucao_id)
 
 
-@app.get("/api/retentativa")
+@router.get("/api/retentativa")
 def api_retentativa() -> Optional[dict]:
     """Prévia do que um "retentar" faria agora: qual execução é refeita e a
     ação de cada relatório. Mesma regra usada pelo pipeline
@@ -282,7 +301,7 @@ def api_retentativa() -> Optional[dict]:
     }
 
 
-@app.post("/api/cancelar")
+@router.post("/api/cancelar")
 def api_cancelar() -> dict:
     with state.lock:
         cancel_event = state.cancel_event
@@ -316,7 +335,7 @@ def _run_publico(r: dict, live_run_id: Optional[int], running: bool, live_downlo
     }
 
 
-@app.get("/api/execucoes")
+@router.get("/api/execucoes")
 def api_execucoes() -> dict:
     email, tem_senha = credenciais_atuais()
     config_ok = bool(email and tem_senha)
@@ -348,7 +367,7 @@ def _texto_log_do_s3(run_id: int) -> Optional[str]:
         return None
 
 
-@app.get("/api/logs/{run_id}")
+@router.get("/api/logs/{run_id}")
 def api_logs(run_id: int) -> dict:
     texto = _texto_log_do_s3(run_id)
     if texto is None:
@@ -364,7 +383,7 @@ def api_logs(run_id: int) -> dict:
     return {"linhas": linhas, "encontrado": True}
 
 
-@app.get("/api/logs/{run_id}/download")
+@router.get("/api/logs/{run_id}/download")
 def api_logs_download(run_id: int):
     texto = _texto_log_do_s3(run_id)
     if texto is None:
@@ -376,7 +395,7 @@ def api_logs_download(run_id: int):
     )
 
 
-@app.get("/api/relatorios/{run_id}/{nome}")
+@router.get("/api/relatorios/{run_id}/{nome}")
 def api_relatorio_download(run_id: int, nome: str):
     """Baixa do S3 um dos relatórios (DADOS DO PROCESSO / ESCRITÓRIO -
     TAREFAS / PAUTA GERAL) gerados numa execução — os botões de download da
@@ -397,13 +416,13 @@ def api_relatorio_download(run_id: int, nome: str):
     )
 
 
-@app.get("/api/credenciais")
+@router.get("/api/credenciais")
 def api_credenciais_get() -> dict:
     email, tem_senha = credenciais_atuais()
     return {"email": email, "tem_senha": tem_senha}
 
 
-@app.post("/api/credenciais")
+@router.post("/api/credenciais")
 def api_credenciais_post(payload: dict) -> dict:
     email = (payload.get("email") or "").strip()
     senha = payload.get("senha") or None
@@ -459,7 +478,7 @@ def _retry_worker(run_id: int, nome_relatorio: str, relatorio_id: str) -> None:
         handler.close()
 
 
-@app.post("/api/retentar/{run_id}/{nome_relatorio}")
+@router.post("/api/retentar/{run_id}/{nome_relatorio}")
 def api_retentar(run_id: int, nome_relatorio: str) -> dict:
     """Tenta fazer download de um relatório que falhou anteriormente."""
     with state.lock:
@@ -488,14 +507,14 @@ def api_retentar(run_id: int, nome_relatorio: str) -> dict:
 
 # ------------------------------------------------------------------- Agendas
 
-@app.get("/api/schedules")
+@router.get("/api/schedules")
 def api_schedules_list() -> dict:
     """Retorna lista de agendamentos."""
     schedules = history.list_schedules()
     return {"schedules": schedules}
 
 
-@app.post("/api/schedules")
+@router.post("/api/schedules")
 def api_schedules_create(payload: dict) -> dict:
     """Cria novo agendamento.
 
@@ -533,7 +552,7 @@ def api_schedules_create(payload: dict) -> dict:
         raise HTTPException(500, f"Erro ao criar agenda: {exc}")
 
 
-@app.put("/api/schedules/{schedule_id}")
+@router.put("/api/schedules/{schedule_id}")
 def api_schedules_update(schedule_id: str, payload: dict) -> dict:
     """Atualiza agendamento existente."""
     try:
@@ -570,7 +589,7 @@ def api_schedules_update(schedule_id: str, payload: dict) -> dict:
         raise HTTPException(500, f"Erro ao atualizar agenda: {exc}")
 
 
-@app.delete("/api/schedules/{schedule_id}")
+@router.delete("/api/schedules/{schedule_id}")
 def api_schedules_delete(schedule_id: str) -> dict:
     """Deleta agendamento."""
     try:
@@ -583,7 +602,7 @@ def api_schedules_delete(schedule_id: str) -> dict:
         raise HTTPException(500, f"Erro ao deletar agenda: {exc}")
 
 
-@app.post("/api/schedules/{schedule_id}/run")
+@router.post("/api/schedules/{schedule_id}/run")
 def api_schedules_run_now(schedule_id: str) -> dict:
     """Executa agenda imediatamente (sem esperar agendamento)."""
     with state.lock:
@@ -628,12 +647,44 @@ async def ws_endpoint(websocket: WebSocket) -> None:
         return
 
 
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+_INDEX_HTML = (STATIC_DIR / "index.html").read_text(encoding="utf-8").replace(
+    "__BASE_HREF__", f"{BASE_PATH}/")
 
 
-@app.get("/")
-def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+@router.api_route("", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+def index() -> HTMLResponse:
+    # O <base href> faz todas as URLs relativas do frontend (api/..., static/...)
+    # resolverem dentro do prefixo, com ou sem barra final na URL da página.
+    return HTMLResponse(_INDEX_HTML)
+
+
+# ------------------------------------------------------------------- health
+# Fora do prefixo: usadas só pelo healthcheck do próprio container (ver
+# Dockerfile). O gateway do Maestro só roteia o prefixo da aplicação.
+
+@app.get("/health/live", include_in_schema=False)
+def health_live() -> dict:
+    return {"status": "ok"}
+
+
+@app.get("/health/ready", include_in_schema=False)
+def health_ready() -> JSONResponse:
+    checks: dict[str, str] = {}
+    try:
+        history.ping()
+        checks["mongo"] = "ok"
+    except Exception as exc:
+        checks["mongo"] = f"erro: {type(exc).__name__}"
+    if booleano("SCHEDULER_ENABLED", True):
+        checks["scheduler"] = "ok" if scheduler is not None and scheduler.ativo else "parado"
+    ok = all(v == "ok" for v in checks.values())
+    return JSONResponse({"status": "ok" if ok else "erro", "checks": checks},
+                        status_code=200 if ok else 503)
+
+
+app.include_router(router)
+app.mount(f"{BASE_PATH}/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 # ------------------------------------------------------------------- boot

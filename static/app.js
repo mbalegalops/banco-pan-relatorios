@@ -40,8 +40,8 @@
     <div class="app-shell">
       <aside class="sidebar">
         <div class="sidebar-brand">
-          <img class="brand-logo" src="/static/public/banco-pan-logo-crop.png" alt="Banco PAN">
-          <img class="brand-simbolo" src="/static/public/banco-pan-simbolo.png" alt="Banco PAN">
+          <img class="brand-logo" src="static/public/banco-pan-logo-crop.png" alt="Banco PAN">
+          <img class="brand-simbolo" src="static/public/banco-pan-simbolo.png" alt="Banco PAN">
         </div>
         <div class="sidebar-product">
           <div class="sidebar-product-label">Backoffice</div>
@@ -278,7 +278,7 @@
 
     // Relatórios prontos para baixar ficam logo abaixo do resumo.
     const relatorios = (r.relatorios || []).map((nome) => `
-      <a class="btn btn-neutral" href="/api/relatorios/${esc(r.id)}/${encodeURIComponent(nome)}" download="${esc(nome)}">${ICONS.download} ${esc(nome)}</a>`).join('');
+      <a class="btn btn-neutral" href="api/relatorios/${esc(r.id)}/${encodeURIComponent(nome)}" download="${esc(nome)}">${ICONS.download} ${esc(nome)}</a>`).join('');
     $('detailReports').innerHTML = relatorios;
 
     const erro = !isLive && status === 'error' && r.erro ? `<div class="msg-box">${esc(r.erro)}</div>` : '';
@@ -291,7 +291,7 @@
       </dl>
       ${erro}`;
 
-    $('btnAbrir').href = `/api/logs/${r.id}/download`;
+    $('btnAbrir').href = `api/logs/${r.id}/download`;
   }
 
   function renderLogLines(container, linhas) {
@@ -314,7 +314,7 @@
     if (sameId(id, state.liveId)) return; // logs ao vivo chegam pelo WebSocket
 
     let data = null;
-    try { data = await fetchJSON(`/api/logs/${id}`); } catch (e) {}
+    try { data = await fetchJSON(`api/logs/${id}`); } catch (e) {}
     if (!sameId(id, state.selectedId) || !$('logBox')) return; // usuário trocou de tela no meio
     if (!data || !data.encontrado) {
       logBox.innerHTML = '<div class="log-line"><span class="log-msg">Log não encontrado para essa execução.</span></div>';
@@ -394,7 +394,7 @@
   // ------------------------------------------------------------- dados
 
   async function refreshExecucoes() {
-    const data = await fetchJSON('/api/execucoes');
+    const data = await fetchJSON('api/execucoes');
     state.execucoes = data.execucoes;
     state.liveId = data.live_execucao_id;
     state.running = data.running;
@@ -404,7 +404,7 @@
   }
 
   function loadSchedule() {
-    return fetchJSON('/api/schedules').then((data) => {
+    return fetchJSON('api/schedules').then((data) => {
       const schedules = data.schedules || [];
       state.schedule = schedules.length > 0 ? schedules[0] : null;
     }).catch(() => {
@@ -445,7 +445,7 @@
   async function openCredenciais() {
     let data;
     try {
-      data = await fetchJSON('/api/credenciais');
+      data = await fetchJSON('api/credenciais');
     } catch (e) {
       flash(e.message, 'error');
       return;
@@ -491,7 +491,7 @@
         credError.textContent = 'Preencha o e-mail.';
         return;
       }
-      fetchJSON('/api/credenciais', {
+      fetchJSON('api/credenciais', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email, senha: senha || null }),
@@ -579,7 +579,7 @@
 
       const atual = state.schedule;
       const method = atual ? 'PUT' : 'POST';
-      const url = atual ? `/api/schedules/${atual._id}` : '/api/schedules';
+      const url = atual ? `api/schedules/${atual._id}` : 'api/schedules';
       fetchJSON(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
@@ -631,7 +631,7 @@
   async function escolherModoExecucao() {
     let ret = null;
     try {
-      ret = await fetchJSON('/api/retentativa');
+      ret = await fetchJSON('api/retentativa');
     } catch (e) {
       flash(e.message, 'error');
       ret = null;
@@ -676,7 +676,7 @@
     const sim = await askYesNo('Cancelar execução', 'Cancelar a execução em andamento? Isso fecha o navegador e interrompe tudo que estiver rodando agora.');
     if (!sim) return;
     try {
-      await fetchJSON('/api/cancelar', { method: 'POST' });
+      await fetchJSON('api/cancelar', { method: 'POST' });
       flash('Cancelamento solicitado, aguarde a interrupção...', 'warn');
     } catch (e) {
       flash(e.message, 'error');
@@ -692,7 +692,7 @@
     if (!escolha) return;
     let novoId;
     try {
-      const data = await fetchJSON('/api/executar', {
+      const data = await fetchJSON('api/executar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(escolha),

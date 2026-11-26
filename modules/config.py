@@ -41,3 +41,14 @@ def agora() -> datetime:
     """Data/hora atual no fuso da aplicação, sem tzinfo (formato já gravado
     no histórico do MongoDB)."""
     return datetime.now(APP_TZ).replace(tzinfo=None)
+
+
+def _base_path(valor: str) -> str:
+    valor = "/" + valor.strip().strip("/")
+    if valor == "/":
+        raise RuntimeError("MAESTRO_BASE_PATH não pode ser a raiz.")
+    return valor
+
+
+# Prefixo público da aplicação no Maestro, preservado pelo proxy no caminho.
+BASE_PATH = _base_path(texto("MAESTRO_BASE_PATH", "/aplicacoes/pan-relatorios"))
