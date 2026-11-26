@@ -491,10 +491,13 @@ def api_logs_download(run_id: int):
 
 
 @router.get("/api/relatorios/{run_id}/{nome}")
-def api_relatorio_download(run_id: int, nome: str):
-    """Baixa do S3 um dos relatórios (DADOS DO PROCESSO / ESCRITÓRIO -
-    TAREFAS / PAUTA GERAL) gerados numa execução — os botões de download da
-    interface apontam pra cá."""
+def api_relatorio_download(request: Request, run_id: int, nome: str) -> dict:
+    """URL pré-assinada do S3 para um dos relatórios (DADOS DO PROCESSO /
+    ESCRITÓRIO - TAREFAS / PAUTA GERAL) gerados numa execução. O navegador
+    baixa direto do S3: os arquivos (dezenas a centenas de MiB) não cabem
+    nos limites do proxy do Maestro, nem um redirect 302 (o proxy recusa
+    Location fora do prefixo)."""
+    usuario = _usuario(request)
     run = history.get_run(run_id)
     if run is None:
         raise HTTPException(404, "Execução não encontrada.")
@@ -502,13 +505,14 @@ def api_relatorio_download(run_id: int, nome: str):
     if not chave:
         raise HTTPException(404, "Relatório não encontrado para essa execução.")
 
-    conteudo = storage.obter_bytes(chave)
-    filename = chave.rsplit("/", 1)[-1]
-    return Response(
-        content=conteudo,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    url = storage.url_download(chave)
+    logger.info("Download de '%s' da execução #%s solicitado por %s (%s).",
+                nome, run_id, usuario.nome, usuario.id)
+    return {
+        "url": url,
+        "arquivo": chave.rsplit("/", 1)[-1],
+        "expira_em_s": storage.DOWNLOAD_URL_TTL_S,
+    }
 
 
 @router.get("/api/credenciais")

@@ -284,7 +284,7 @@
 
     // Relatórios prontos para baixar ficam logo abaixo do resumo.
     const relatorios = (r.relatorios || []).map((nome) => `
-      <a class="btn btn-neutral" href="api/relatorios/${esc(r.id)}/${encodeURIComponent(nome)}" download="${esc(nome)}">${ICONS.download} ${esc(nome)}</a>`).join('');
+      <button class="btn btn-neutral" data-action="baixar-relatorio" data-id="${esc(r.id)}" data-nome="${esc(nome)}">${ICONS.download} ${esc(nome)}</button>`).join('');
     $('detailReports').innerHTML = relatorios;
 
     const erro = !isLive && status === 'error' && r.erro ? `<div class="msg-box">${esc(r.erro)}</div>` : '';
@@ -334,6 +334,21 @@
     }
     renderLogLines(logBox, data.linhas);
     logBox.scrollTop = logBox.scrollHeight;
+  }
+
+  // O arquivo vem direto do S3 (URL pré-assinada): relatórios grandes não
+  // passam pelo proxy do Maestro.
+  async function baixarRelatorio(btn) {
+    const { id, nome } = btn.dataset;
+    btn.disabled = true;
+    try {
+      const data = await fetchJSON(`api/relatorios/${encodeURIComponent(id)}/${encodeURIComponent(nome)}`);
+      window.location.assign(data.url);
+    } catch (e) {
+      flash(e.message, 'error');
+    } finally {
+      setTimeout(() => { btn.disabled = false; }, 1500);
+    }
   }
 
   function copiarLogs() {
@@ -746,6 +761,7 @@
         refreshExecucoes().catch((e) => flash(e.message, 'error'));
         break;
       case 'copiar-logs': copiarLogs(); break;
+      case 'baixar-relatorio': baixarRelatorio(el); break;
       case 'close-modal': closeModal(); break;
       default: break;
     }

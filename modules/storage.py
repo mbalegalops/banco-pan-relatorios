@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Optional
 
 import boto3
+from botocore.config import Config
 
-from modules.config import agora, texto
+from modules.config import agora, inteiro, texto
 
 logger = logging.getLogger(__name__)
 
@@ -22,13 +23,24 @@ logger = logging.getLogger(__name__)
 S3_BUCKET = texto("S3_BUCKET", "mascarenhas-lake")
 S3_PREFIX_BASE = texto("S3_PREFIX_BASE", "operacional/orquestra/banco-pan/relatorios")
 
+# Validade das URLs pré-assinadas de download (segundos).
+DOWNLOAD_URL_TTL_S = inteiro("DOWNLOAD_URL_TTL_S", 600)
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
 _client = None
 
 
 def _s3():
     global _client
     if _client is None:
-        _client = boto3.client("s3", region_name=texto("AWS_REGION") or None)
+        # SigV4 + endpoint regional: o padrão do boto3 pode assinar URLs
+        # pré-assinadas com SigV2, recusada em regiões novas.
+        _client = boto3.client(
+            "s3",
+            region_name=texto("AWS_REGION") or None,
+            config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
+        )
     return _client
 
 
@@ -74,10 +86,26 @@ def enviar_relatorio(caminho_local: Path, pasta: str) -> str:
     return chave
 
 
+def url_download(chave: str, ttl_s: Optional[int] = None) -> str:
+    """URL pré-assinada (GET) para o navegador baixar o relatório direto do
+    S3. Os relatórios passam de 25 MiB (até centenas de MiB) e não cabem nos
+    limites do proxy do Maestro (60 s por requisição, 15 s sem dados)."""
+    nome_arquivo = chave.rsplit("/", 1)[-1].replace('"', "")
+    return _s3().generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": S3_BUCKET,
+            "Key": chave,
+            "ResponseContentDisposition": f'attachment; filename="{nome_arquivo}"',
+            "ResponseContentType": XLSX_MIME,
+        },
+        ExpiresIn=ttl_s or DOWNLOAD_URL_TTL_S,
+    )
+
+
 def obter_bytes(chave: str) -> bytes:
-    """Lê um objeto do S3 direto para memória — usado pela rota de download
-    do painel web, que serve o arquivo como resposta HTTP sem precisar
-    passar por um arquivo temporário local."""
+    """Lê um objeto pequeno do S3 direto para memória (ex.: log de uma
+    execução, dezenas de KiB). Relatórios usam `url_download`."""
     return _s3().get_object(Bucket=S3_BUCKET, Key=chave)["Body"].read()
 
 
