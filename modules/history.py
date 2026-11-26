@@ -6,16 +6,13 @@ Mantém a mesma interface pública que a versão SQLite (list_runs,
 create_run_record, finish_run_record, get_run) para não exigir mudanças
 no restante do app (web.py)."""
 
-import getpass
-from datetime import datetime
 from typing import Optional
 
-from dotenv import dotenv_values
 from pymongo import MongoClient, ReturnDocument
 
-from modules.paths import APP_DIR
+from modules.config import agora, obrigatorio
 
-ENV_FILE = APP_DIR / ".env"
+USUARIO_DESCONHECIDO = "-"
 
 _client: Optional[MongoClient] = None
 _db = None
@@ -24,13 +21,18 @@ _db = None
 def _database():
     global _client, _db
     if _db is None:
-        mongo_uri = dotenv_values(ENV_FILE).get("MONGO_URI")
-        if not mongo_uri:
-            raise RuntimeError(
-                "MONGO_URI não configurada no .env — necessária para o histórico de execuções.")
-        _client = MongoClient(mongo_uri)
+        _client = MongoClient(
+            obrigatorio("MONGO_URI"),
+            serverSelectionTimeoutMS=5000,
+            tz_aware=False,
+        )
         _db = _client.get_default_database()
     return _db
+
+
+def ping(timeout_ms: int = 2000) -> None:
+    """Confirma que o MongoDB responde (usado pelo healthcheck)."""
+    _database().client.admin.command("ping", maxTimeMS=timeout_ms)
 
 
 def init_db() -> None:
@@ -58,11 +60,9 @@ def create_run_record(
 ) -> int:
     db = _database()
     run_id = _proximo_id(db)
-    if usuario is None:
-        usuario = getpass.getuser()
     db.runs.insert_one({
         "_id": run_id,
-        "started_at": datetime.now().isoformat(timespec="seconds"),
+        "started_at": agora().isoformat(timespec="seconds"),
         "finished_at": None,
         "status": "running",
         "downloads": {},
@@ -71,7 +71,7 @@ def create_run_record(
         # execução cair ou for cancelada antes de baixar.
         "report_ids": {},
         "error": None,
-        "usuario": usuario,
+        "usuario": usuario or USUARIO_DESCONHECIDO,
         "log_uri": None,
         "modo": modo,
         "retentativa_de": retentativa_de,
@@ -116,7 +116,7 @@ def finish_run_record(
     db.runs.update_one(
         {"_id": run_id},
         {"$set": {
-            "finished_at": datetime.now().isoformat(timespec="seconds"),
+            "finished_at": agora().isoformat(timespec="seconds"),
             "status": status,
             "downloads": downloads,
             "error": error,
@@ -136,7 +136,7 @@ def cancelar_execucoes_em_andamento() -> int:
         {"status": "running"},
         {"$set": {
             "status": "cancelled",
-            "finished_at": datetime.now().isoformat(timespec="seconds"),
+            "finished_at": agora().isoformat(timespec="seconds"),
             "error": "Cancelada por script de manutenção.",
         }},
     )
@@ -212,6 +212,7 @@ def create_schedule(
     minute: int,
     days: list[int],
     enabled: bool = True,
+    created_by: Optional[str] = None,
 ) -> str:
     """Cria novo agendamento e retorna seu ID.
 
@@ -238,8 +239,8 @@ def create_schedule(
         "days": days,
         "cron_expression": cron_expression,
         "enabled": enabled,
-        "created_at": datetime.now().isoformat(timespec="seconds"),
-        "created_by": getpass.getuser(),
+        "created_at": agora().isoformat(timespec="seconds"),
+        "created_by": created_by or USUARIO_DESCONHECIDO,
         "last_run_at": None,
         "next_run_at": None,
         "last_status": None,

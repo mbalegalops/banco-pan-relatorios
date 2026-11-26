@@ -10,6 +10,7 @@ from typing import Callable, Optional
 from playwright.sync_api import Page
 
 import modules.storage as storage
+from modules.config import agora
 from modules.cancel import checar_cancelamento
 from modules.elaw import REPORT_FILE_PREFIXES
 from modules.paths import TEMP_DOWNLOADS_DIR
@@ -88,7 +89,7 @@ def detectar_relatorios_em_processamento(
     if not _carregar_lista_relatorios(page):
         return {}
 
-    hoje = time.strftime("%d/%m/%Y")
+    hoje = agora().strftime("%d/%m/%Y")
     limite = desde.replace(second=0, microsecond=0) if desde else None
 
     candidatos: dict[str, tuple[datetime, str]] = {}
@@ -141,7 +142,7 @@ def _baixar_relatorio(page: Page, nome_relatorio: str, clip_selector: str, pasta
     sugerido = download.suggested_filename or ""
     extensao = Path(sugerido).suffix or ".xlsx"
     prefixo = REPORT_FILE_PREFIXES.get(nome_relatorio, nome_relatorio.replace(" ", "_"))
-    timestamp = time.strftime("%Y%m%d_%H%M%S")
+    timestamp = agora().strftime("%Y%m%d_%H%M%S")
     filename = f"{prefixo}_{timestamp}{extensao}"
 
     TEMP_DOWNLOADS_DIR.mkdir(parents=True, exist_ok=True)

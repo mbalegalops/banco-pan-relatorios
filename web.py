@@ -7,7 +7,6 @@ execução, cancelamento cooperativo) fica aqui; a lógica de automação
 apresentação."""
 
 import logging
-import os
 import re
 import threading
 from datetime import datetime
@@ -26,14 +25,14 @@ from modules.retentativa import planejar
 from modules.browser import SessaoElaw
 from modules.cancel import ExecucaoCancelada
 from modules.login import credenciais_atuais, salvar_credenciais
-from modules.paths import APP_DIR
+from modules.config import agora, booleano, texto
+from modules.paths import RUN_LOGS_DIR
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
-LOGS_DIR = APP_DIR / "logs" / "runs"
-LOGS_DIR.mkdir(parents=True, exist_ok=True)
+LOGS_DIR = RUN_LOGS_DIR
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -82,7 +81,7 @@ class _RunLogHandler(logging.Handler):
         except Exception:
             pass
         linha = {
-            "t": datetime.now().strftime("%H:%M:%S"),
+            "t": agora().strftime("%H:%M:%S"),
             "lvl": record.levelname,
             "msg": record.getMessage(),
         }
@@ -641,25 +640,27 @@ def index() -> FileResponse:
 
 def main() -> None:
     import uvicorn
-    from dotenv import dotenv_values
 
     global scheduler
+
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
     try:
         history.init_db()
     except Exception as exc:
         logger.error("Não foi possível inicializar o histórico: %s", exc)
 
-    mongo_uri = dotenv_values(APP_DIR / ".env").get("MONGO_URI")
-    if mongo_uri:
+    if booleano("SCHEDULER_ENABLED", True):
         try:
-            scheduler = scheduler_module.Scheduler(mongo_uri)
+            scheduler = scheduler_module.Scheduler()
             scheduler.start()
         except Exception as exc:
             logger.error(f"Erro ao inicializar scheduler: {exc}")
+    else:
+        logger.warning("Scheduler desativado (SCHEDULER_ENABLED=false).")
 
-    host = os.environ.get("HOST", "0.0.0.0")
-    port = int(os.environ.get("PORT", "8080"))
+    host = texto("HOST", "0.0.0.0")
+    port = int(texto("PORT", "8080"))
     logger.info(f"Servindo Relatórios · Pan em {host}:{port}")
     # log_config=None: o uvicorn não mexe no logging; tudo sai pelo
     # `logging.basicConfig` configurado acima.

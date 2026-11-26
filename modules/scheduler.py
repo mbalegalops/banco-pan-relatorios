@@ -1,31 +1,21 @@
 """Gerenciador de agendamentos com APScheduler e MongoDB."""
 
 import logging
-from datetime import datetime
 from typing import Callable, Optional
 
 from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.jobstores.mongodb import MongoDBJobStore
 from apscheduler.executors.pool import ThreadPoolExecutor
-from pytz import timezone
-from pymongo import MongoClient
 
 import modules.history as history
+from modules.config import APP_TZ
 
 logger = logging.getLogger(__name__)
-
-TZ_BRASIL = timezone("America/Manaus")  # GMT-4 (Amazonas)
 
 
 class Scheduler:
     """Gerencia agendamentos de execução de relatórios usando APScheduler."""
 
-    def __init__(self, mongo_uri: str):
-        """
-        Args:
-            mongo_uri: URI do MongoDB (ex: mongodb://root:pass@host:27018/dbname)
-        """
-        self.mongo_uri = mongo_uri
+    def __init__(self) -> None:
         self.scheduler: Optional[BackgroundScheduler] = None
 
     def start(
@@ -55,7 +45,7 @@ class Scheduler:
             jobstores=jobstores,
             executors=executors,
             job_defaults=job_defaults,
-            timezone=TZ_BRASIL,
+            timezone=APP_TZ,
         )
 
         self.on_job_executed = on_job_executed

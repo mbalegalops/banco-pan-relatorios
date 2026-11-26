@@ -3,20 +3,18 @@
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime
-from pathlib import Path
 from typing import Callable, Optional
 
 from dotenv import dotenv_values, set_key
 from playwright.sync_api import Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
-from modules.paths import APP_DIR
+from modules.config import agora
+from modules.paths import APP_DIR, SCREENSHOTS_DIR
 
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://bancopan.elaw.com.br"
-SCREENSHOTS_DIR = Path("logs") / "screenshots"
 MAX_ATTEMPTS = 5
 RETRY_DELAY = 2.0
 
@@ -88,7 +86,7 @@ def _click_acessar_button(page: Page) -> None:
 def _capture_failure_screenshot(page: Page, stage: str) -> None:
     try:
         SCREENSHOTS_DIR.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = agora().strftime("%Y%m%d_%H%M%S")
         path = SCREENSHOTS_DIR / f"{timestamp}_{stage}.png"
         page.screenshot(path=str(path), full_page=True)
         logger.info("Screenshot de diagnóstico salvo em: %s", path)

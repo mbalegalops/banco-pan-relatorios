@@ -3,12 +3,12 @@ relatórios "DADOS DO PROCESSO", "ESCRITÓRIO - TAREFAS" e "PAUTA GERAL"."""
 
 import logging
 import threading
-from datetime import datetime
 from typing import Callable, Optional
 
 from playwright.sync_api import Page
 
 import modules.history as history
+from modules.config import agora
 from modules.cancel import ExecucaoCancelada, checar_cancelamento
 from modules.download import (
     aguardar_e_baixar_relatorios,
@@ -70,7 +70,7 @@ def _exportar_com_fallback(
 
     Cancelamento (`ExecucaoCancelada`) é propagado sem virar nova tentativa.
     Após esgotar as tentativas, relança a última exceção."""
-    inicio = datetime.now()
+    inicio = agora()
     ultima_exc: Optional[Exception] = None
     for tentativa in range(1, MAX_TENTATIVAS_EXPORTACAO + 1):
         if tentativa > 1:

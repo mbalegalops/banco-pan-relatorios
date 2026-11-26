@@ -18,3 +18,4 @@ runs.db
 
 # Config local do Claude Code
 .claude/
+data/

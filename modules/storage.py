@@ -8,28 +8,19 @@ uma retentativa copia (no próprio S3) os relatórios reaproveitados da
 execução anterior para a sua pasta, que fica completa por si só."""
 
 import logging
-import os
-import time
 from pathlib import Path
 from typing import Optional
 
 import boto3
-from dotenv import load_dotenv
 
-from modules.paths import APP_DIR
+from modules.config import agora, texto
 
 logger = logging.getLogger(__name__)
 
-# Diferente de modules/login.py (que usa `dotenv_values()` para nunca
-# cachear, porque a GUI edita as credenciais do eLaw em runtime): aqui não
-# existe tela de editar credencial AWS, então basta popular `os.environ`
-# uma vez no import — `boto3.client(...)` já lê AWS_ACCESS_KEY_ID/
-# AWS_SECRET_ACCESS_KEY/AWS_REGION de lá sozinho, sem precisar passar nada
-# explícito.
-load_dotenv(APP_DIR / ".env")
-
-S3_BUCKET = "mascarenhas-lake"
-S3_PREFIX_BASE = "operacional/orquestra/banco-pan/relatorios"
+# `boto3.client(...)` lê AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY do
+# ambiente sozinho; a região vem de AWS_REGION.
+S3_BUCKET = texto("S3_BUCKET", "mascarenhas-lake")
+S3_PREFIX_BASE = texto("S3_PREFIX_BASE", "operacional/orquestra/banco-pan/relatorios")
 
 _client = None
 
@@ -37,14 +28,14 @@ _client = None
 def _s3():
     global _client
     if _client is None:
-        _client = boto3.client("s3", region_name=os.environ.get("AWS_REGION"))
+        _client = boto3.client("s3", region_name=texto("AWS_REGION") or None)
     return _client
 
 
 def pasta_do_dia() -> str:
-    """Retorna `AAAA-MM-DD` de hoje — o "subdiretório" (na verdade só um
-    prefixo de chave) onde os relatórios do dia ficam no S3."""
-    return time.strftime("%Y-%m-%d")
+    """Retorna `AAAA-MM-DD` de hoje (fuso da aplicação) — o "subdiretório"
+    (na verdade só um prefixo de chave) onde os relatórios do dia ficam no S3."""
+    return agora().strftime("%Y-%m-%d")
 
 
 def pasta_da_execucao(run_id: int, dia: Optional[str] = None) -> str:
