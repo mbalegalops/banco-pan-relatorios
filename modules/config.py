@@ -4,6 +4,7 @@ Nada aqui lê arquivo `.env`: no servidor, as variáveis chegam pelo
 `env_file` do Docker Compose (ver docker-compose.yml e .env.example)."""
 
 import os
+import socket
 from datetime import datetime
 
 import pytz
@@ -48,6 +49,10 @@ def _base_path(valor: str) -> str:
     if valor == "/":
         raise RuntimeError("MAESTRO_BASE_PATH não pode ser a raiz.")
     return valor
+
+
+# Identifica este processo nos locks/disparos gravados no MongoDB.
+INSTANCIA = f"{socket.gethostname()}:{os.getpid()}"
 
 
 # Prefixo público da aplicação no Maestro, preservado pelo proxy no caminho.

@@ -6,9 +6,11 @@ Mantém a mesma interface pública que a versão SQLite (list_runs,
 create_run_record, finish_run_record, get_run) para não exigir mudanças
 no restante do app (web.py)."""
 
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from pymongo import MongoClient, ReturnDocument
+from pymongo import ASCENDING, MongoClient, ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from modules.config import agora, obrigatorio
 
@@ -35,9 +37,87 @@ def ping(timeout_ms: int = 2000) -> None:
     _database().client.admin.command("ping", maxTimeMS=timeout_ms)
 
 
+# Disparos de agenda já reivindicados ficam guardados por 30 dias (TTL).
+DISPAROS_TTL_S = 30 * 24 * 3600
+
+
 def init_db() -> None:
     db = _database()
     db.runs.create_index("status")
+    db.schedule_fires.create_index(
+        [("claimed_at", ASCENDING)], expireAfterSeconds=DISPAROS_TTL_S, name="ttl_claimed_at")
+
+
+def _utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# ============================================================ Instância única
+# O app pode estar aberto em mais de um lugar ao mesmo tempo (ex.: container
+# reiniciando, instalação desktop antiga ainda aberta) usando o mesmo MongoDB.
+# Duas travas evitam execuções duplicadas:
+# - `schedule_fires`: cada ocorrência de uma agenda (agenda + horário
+#   agendado) só pode ser reivindicada uma vez (_id único).
+# - `locks/execucao`: no máximo uma execução no eLaw por vez, entre todas as
+#   instâncias, com lease renovado pelo worker (expira sozinho se o
+#   processo morrer).
+
+
+def reivindicar_disparo(schedule_id: str, horario_agendado: datetime, instancia: str) -> bool:
+    """True se esta instância ganhou o disparo `horario_agendado` da agenda;
+    False se outra já o reivindicou."""
+    try:
+        _database().schedule_fires.insert_one({
+            "_id": f"{schedule_id}:{horario_agendado.isoformat()}",
+            "schedule_id": schedule_id,
+            "scheduled_for": horario_agendado.isoformat(),
+            "instance": instancia,
+            "claimed_at": _utc(),
+        })
+        return True
+    except DuplicateKeyError:
+        return False
+
+
+LOCK_EXECUCAO = "execucao"
+
+
+def adquirir_lock_execucao(holder: str, ttl_s: int, info: Optional[dict] = None) -> bool:
+    """Tenta adquirir o lock global de execução. Falha (False) se outra
+    instância o detém e o lease ainda não expirou."""
+    agora_utc = _utc()
+    try:
+        _database().locks.find_one_and_update(
+            {"_id": LOCK_EXECUCAO, "$or": [{"expires_at": {"$lt": agora_utc}}, {"holder": holder}]},
+            {"$set": {
+                "holder": holder,
+                "acquired_at": agora_utc,
+                "expires_at": agora_utc + timedelta(seconds=ttl_s),
+                "info": info or {},
+            }},
+            upsert=True,
+        )
+        return True
+    except DuplicateKeyError:
+        return False
+
+
+def renovar_lock_execucao(holder: str, ttl_s: int) -> bool:
+    resultado = _database().locks.update_one(
+        {"_id": LOCK_EXECUCAO, "holder": holder},
+        {"$set": {"expires_at": _utc() + timedelta(seconds=ttl_s)}},
+    )
+    return resultado.matched_count == 1
+
+
+def liberar_lock_execucao(holder: str) -> None:
+    _database().locks.delete_one({"_id": LOCK_EXECUCAO, "holder": holder})
+
+
+def lock_execucao_atual() -> Optional[dict]:
+    """Lock vigente (não expirado), ou None."""
+    doc = _database().locks.find_one({"_id": LOCK_EXECUCAO, "expires_at": {"$gte": _utc()}})
+    return doc
 
 
 def _proximo_id(db) -> int:

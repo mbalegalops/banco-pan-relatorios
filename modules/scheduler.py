@@ -1,13 +1,26 @@
-"""Gerenciador de agendamentos com APScheduler e MongoDB."""
+"""Gerenciador de agendamentos com APScheduler e MongoDB.
+
+As agendas ficam na coleção `schedules` do MongoDB e são carregadas em
+memória (MemoryJobStore) ao iniciar — reiniciar o container não duplica
+jobs. Como o mesmo MongoDB pode ser usado por mais de uma instância ao
+mesmo tempo, cada ocorrência (agenda + horário agendado) é reivindicada em
+`schedule_fires` antes de disparar: só uma instância executa."""
 
 import logging
+from datetime import datetime, timedelta
 from typing import Callable, Optional
 
-from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.executors.pool import ThreadPoolExecutor
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
 
 import modules.history as history
-from modules.config import APP_TZ
+from modules.config import APP_TZ, INSTANCIA
+
+# Atraso máximo aceito para um disparo (ex.: processo ocupado no horário).
+MISFIRE_GRACE_S = 300
+# Janela usada para recalcular o horário agendado de um disparo.
+JANELA_HORARIO = timedelta(minutes=15)
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +52,7 @@ class Scheduler:
             "default": MemoryJobStore(),
         }
         executors = {"default": ThreadPoolExecutor(max_workers=2)}
-        job_defaults = {"coalesce": True, "max_instances": 1}
+        job_defaults = {"coalesce": True, "max_instances": 1, "misfire_grace_time": MISFIRE_GRACE_S}
 
         self.scheduler = BackgroundScheduler(
             jobstores=jobstores,
@@ -98,12 +111,11 @@ class Scheduler:
             try:
                 self.scheduler.add_job(
                     self._execute_schedule,
-                    trigger="cron",
+                    trigger=self.trigger(cron_expr),
                     args=[schedule_id],
                     id=schedule_id,
                     name=schedule.get("name", "Sem nome"),
                     replace_existing=True,
-                    **self._parse_cron(cron_expr),
                 )
                 logger.info(f"Agenda '{schedule_id}' carregada: {cron_expr}")
             except Exception as exc:
@@ -135,12 +147,11 @@ class Scheduler:
         try:
             self.scheduler.add_job(
                 self._execute_schedule,
-                trigger="cron",
+                trigger=self.trigger(cron_expression),
                 args=[schedule_id],
                 id=schedule_id,
                 name=name,
                 replace_existing=True,
-                **self._parse_cron(cron_expression),
             )
             logger.info(f"Agenda '{schedule_id}' adicionada ao scheduler")
         except Exception as exc:
@@ -194,39 +205,52 @@ class Scheduler:
                 enabled,
             )
 
-    def list_jobs(self) -> list[dict]:
-        """Retorna lista de jobs agendados."""
-        if self.scheduler is None:
-            return []
-
-        jobs = []
-        for job in self.scheduler.get_jobs():
-            jobs.append(
-                {
-                    "id": job.id,
-                    "name": job.name,
-                    "next_run_time": job.next_run_time.isoformat() if job.next_run_time else None,
-                }
-            )
-        return jobs
+    def _horario_agendado(self, schedule_id: str) -> datetime:
+        """Horário agendado da ocorrência que está disparando agora (igual em
+        todas as instâncias, mesmo que cada uma rode alguns segundos depois)."""
+        agora_tz = datetime.now(APP_TZ)
+        job = self.scheduler.get_job(schedule_id) if self.scheduler else None
+        horario = job.trigger.get_next_fire_time(None, agora_tz - JANELA_HORARIO) if job else None
+        if horario is None or horario > agora_tz:
+            horario = agora_tz.replace(second=0, microsecond=0)
+        return horario
 
     def _execute_schedule(self, schedule_id: str) -> None:
-        """Executa uma agenda (callback do APScheduler).
+        """Executa uma agenda (callback do APScheduler)."""
+        from fastapi import HTTPException
 
-        Args:
-            schedule_id: ID da agenda a executar
-        """
-        logger.info(f"Executando agenda '{schedule_id}'...")
+        # Importação local para evitar referência circular com web.py
+        from web import iniciar_execucao
 
+        horario = self._horario_agendado(schedule_id)
         try:
-            # Importação local para evitar referência circular com web.py
-            from web import iniciar_execucao
-            result = iniciar_execucao(usuario='AGENDADO', modo='tudo')
-            run_id = result.get('execucao_id')
+            if not history.reivindicar_disparo(schedule_id, horario, INSTANCIA):
+                logger.info(f"Agenda '{schedule_id}' ({horario.isoformat()}) já disparada por outra instância.")
+                return
+        except Exception:
+            logger.exception(f"Agenda '{schedule_id}': falha ao reivindicar o disparo; não executada.")
+            return
 
+        logger.info(f"Executando agenda '{schedule_id}' ({horario.isoformat()})...")
+        status, run_id = "iniciada", None
+        try:
+            result = iniciar_execucao(usuario="AGENDADO", modo="tudo")
+            run_id = result.get("execucao_id")
             logger.info(f"Agenda '{schedule_id}' iniciada (Execução #{run_id})")
-        except Exception as exc:
+        except HTTPException as exc:
+            status = "ignorada"
+            logger.warning(f"Agenda '{schedule_id}' não iniciada: {exc.detail}")
+        except Exception:
+            status = "erro"
             logger.exception(f"Erro ao iniciar agenda '{schedule_id}'")
+        try:
+            history.update_schedule_after_run(
+                schedule_id, horario.isoformat(timespec="seconds"), status, run_id)
+        except Exception as exc:
+            logger.warning(f"Não foi possível registrar o disparo da agenda '{schedule_id}': {exc}")
+
+    def trigger(self, cron_expression: str) -> CronTrigger:
+        return CronTrigger(timezone=APP_TZ, **self._parse_cron(cron_expression))
 
     @staticmethod
     def _parse_cron(cron_expression: str) -> dict:

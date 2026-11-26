@@ -13,6 +13,7 @@ import logging
 import mimetypes
 import re
 import threading
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -29,7 +30,7 @@ from modules.retentativa import planejar
 from modules.browser import SessaoElaw
 from modules.cancel import ExecucaoCancelada
 from modules.login import credenciais_atuais, salvar_credenciais
-from modules.config import BASE_PATH, agora, booleano, texto
+from modules.config import BASE_PATH, INSTANCIA, agora, booleano, texto
 from modules.seguranca import Usuario, verificar
 from modules.paths import RUN_LOGS_DIR
 
@@ -206,10 +207,68 @@ def _usuario(request: Request) -> Usuario:
 
 MODOS_VALIDOS = ("retentar", "tudo")
 
+LOCK_TTL_S = 120
+LOCK_RENOVACAO_S = 30
+MSG_OCUPADO = "Já existe uma execução em andamento."
+
+
+class _LeaseExecucao:
+    """Lock global de execução no MongoDB (ver history.adquirir_lock_execucao),
+    renovado em segundo plano enquanto a execução roda. Se o processo morrer,
+    o lease expira sozinho em LOCK_TTL_S."""
+
+    def __init__(self, info: dict) -> None:
+        self.holder = f"{INSTANCIA}:{uuid.uuid4().hex}"
+        self.info = info
+        self._parar = threading.Event()
+
+    def adquirir(self) -> bool:
+        return history.adquirir_lock_execucao(self.holder, LOCK_TTL_S, self.info)
+
+    def manter(self) -> None:
+        threading.Thread(target=self._renovar, daemon=True).start()
+
+    def _renovar(self) -> None:
+        while not self._parar.wait(LOCK_RENOVACAO_S):
+            try:
+                if not history.renovar_lock_execucao(self.holder, LOCK_TTL_S):
+                    logger.error("Lock de execução perdido (expirou ou foi tomado por outra instância).")
+                    return
+            except Exception as exc:
+                logger.warning(f"Falha ao renovar o lock de execução: {exc}")
+
+    def liberar(self) -> None:
+        self._parar.set()
+        try:
+            history.liberar_lock_execucao(self.holder)
+        except Exception as exc:
+            logger.warning(f"Falha ao liberar o lock de execução (expira em {LOCK_TTL_S}s): {exc}")
+
+
+def _adquirir_lease(info: dict) -> _LeaseExecucao:
+    """Garante que não há execução nesta nem em outra instância. Chamar com
+    state.lock adquirido."""
+    if state.worker_thread is not None:
+        raise HTTPException(409, MSG_OCUPADO)
+    lease = _LeaseExecucao(info)
+    if not lease.adquirir():
+        raise HTTPException(409, f"{MSG_OCUPADO} (em outra instância)")
+    return lease
+
+
+def _limpar_estado() -> None:
+    with state.lock:
+        state.worker_thread = None
+        state.cancel_event = None
+        state.sessao = None
+        state.live_run_id = None
+        state.live_downloads = {}
+
 
 def _worker(
     run_id: int,
     cancel_event: threading.Event,
+    lease: _LeaseExecucao,
     modo: str = "retentar",
     retentar_execucao_id: Optional[int] = None,
 ) -> None:
@@ -269,13 +328,11 @@ def _worker(
         except Exception as exc:
             logger.warning(f"Não foi possível enviar o log da execução #{run_id} para o S3: {exc}")
 
-        history.finish_run_record(run_id, error, downloads, cancelado=cancelado)
-        with state.lock:
-            state.worker_thread = None
-            state.cancel_event = None
-            state.sessao = None
-            state.live_run_id = None
-            state.live_downloads = {}
+        try:
+            history.finish_run_record(run_id, error, downloads, cancelado=cancelado)
+        finally:
+            _limpar_estado()
+            lease.liberar()
 
 
 def _start_run(
@@ -292,30 +349,36 @@ def _start_run(
         raise HTTPException(400, f"Modo inválido: {modo!r}. Use 'retentar' ou 'tudo'.")
     with state.lock:
         if state.worker_thread is not None:
-            raise HTTPException(409, "Já existe uma execução em andamento.")
+            raise HTTPException(409, MSG_OCUPADO)
 
         email, tem_senha = credenciais_atuais()
         if not email or not tem_senha:
             raise HTTPException(400, 'Credenciais do eLaw não configuradas — clique em "Credenciais" antes de executar.')
 
-        retentativa_de: Optional[int] = None
-        if modo == "retentar":
-            anterior = execucao_a_retentar(execucao_id)
-            if execucao_id is not None and anterior is None:
-                raise HTTPException(404, f"Execução #{execucao_id} não encontrada para retentar.")
-            retentativa_de = anterior["id"] if anterior else None
+        lease = _adquirir_lease({"tipo": "execucao", "modo": modo, "usuario": usuario})
+        try:
+            retentativa_de: Optional[int] = None
+            if modo == "retentar":
+                anterior = execucao_a_retentar(execucao_id)
+                if execucao_id is not None and anterior is None:
+                    raise HTTPException(404, f"Execução #{execucao_id} não encontrada para retentar.")
+                retentativa_de = anterior["id"] if anterior else None
 
-        run_id = history.create_run_record(
-            usuario=usuario, modo=modo, retentativa_de=retentativa_de, usuario_id=usuario_id)
+            run_id = history.create_run_record(
+                usuario=usuario, modo=modo, retentativa_de=retentativa_de, usuario_id=usuario_id)
+        except BaseException:
+            lease.liberar()
+            raise
         cancel_event = threading.Event()
         state.cancel_event = cancel_event
         state.sessao = None
         state.live_run_id = run_id
         state.live_downloads = {}
         thread = threading.Thread(
-            target=_worker, args=(run_id, cancel_event, modo, retentativa_de), daemon=True)
+            target=_worker, args=(run_id, cancel_event, lease, modo, retentativa_de), daemon=True)
         state.worker_thread = thread
 
+    lease.manter()
     thread.start()
     return {"ok": True, "execucao_id": run_id}
 
@@ -534,8 +597,9 @@ def api_credenciais_post(payload: dict) -> dict:
     return {"ok": True}
 
 
-def _retry_worker(run_id: int, nome_relatorio: str, relatorio_id: str) -> None:
-    """Worker thread para fazer retry de um relatório que falhou."""
+def _retry_worker(run_id: int, nome_relatorio: str, relatorio_id: str, lease: _LeaseExecucao) -> None:
+    """Worker thread para fazer retry de um relatório que falhou. Ocupa o
+    mesmo lock das execuções: nunca roda junto com outra execução."""
     from modules.login import LoginConfig
     from playwright.sync_api import sync_playwright
 
@@ -557,7 +621,7 @@ def _retry_worker(run_id: int, nome_relatorio: str, relatorio_id: str) -> None:
         pasta = storage.pasta_da_execucao(run_id, dia=dia)
 
         with sync_playwright() as p:
-            sessao = SessaoElaw(p, config)
+            sessao = SessaoElaw(p, config, on_sessao=_registrar_sessao)
             try:
                 chave_s3 = download.fazer_download_relatorio_individual(
                     sessao.page, nome_relatorio, relatorio_id, pasta, sessao.recover,
@@ -575,6 +639,13 @@ def _retry_worker(run_id: int, nome_relatorio: str, relatorio_id: str) -> None:
     finally:
         root_logger.removeHandler(handler)
         handler.close()
+        _limpar_estado()
+        lease.liberar()
+
+
+def _registrar_sessao(sessao: SessaoElaw) -> None:
+    with state.lock:
+        state.sessao = sessao
 
 
 @router.post("/api/retentar/{run_id}/{nome_relatorio}")
@@ -583,10 +654,8 @@ def api_retentar(request: Request, run_id: int, nome_relatorio: str) -> dict:
     Responde na hora; o download roda numa thread."""
     usuario = _usuario(request)
     with state.lock:
-        running = state.worker_thread is not None
-
-    if running:
-        raise HTTPException(409, "Uma execução já está em andamento. Aguarde terminar para retentar um relatório.")
+        if state.worker_thread is not None:
+            raise HTTPException(409, "Uma execução já está em andamento. Aguarde terminar para retentar um relatório.")
 
     run = history.get_run(run_id)
     if run is None:
@@ -601,9 +670,19 @@ def api_retentar(request: Request, run_id: int, nome_relatorio: str) -> dict:
     logger.info(f"Iniciando retry para '{nome_relatorio}' (ID {relatorio_id}) da execução #{run_id}, "
                 f"solicitado por {usuario.nome} ({usuario.id})")
 
-    thread = threading.Thread(target=_retry_worker, args=(run_id, nome_relatorio, relatorio_id), daemon=True)
-    thread.start()
+    with state.lock:
+        lease = _adquirir_lease({"tipo": "retry", "execucao": run_id, "relatorio": nome_relatorio,
+                                 "usuario": usuario.nome})
+        thread = threading.Thread(
+            target=_retry_worker, args=(run_id, nome_relatorio, relatorio_id, lease), daemon=True)
+        state.cancel_event = threading.Event()
+        state.sessao = None
+        state.live_run_id = run_id
+        state.live_downloads = {}
+        state.worker_thread = thread
 
+    lease.manter()
+    thread.start()
     return {"ok": True, "status": "retrying"}
 
 
