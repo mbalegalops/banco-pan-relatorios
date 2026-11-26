@@ -1,66 +1,115 @@
 (() => {
-  const STATUS_LABEL = { running: "Em execução", success: "Concluída", error: "Erro", cancelled: "Cancelada" };
-  const STATUS_COLOR = { running: "#0b5cad", success: "#1a7f37", error: "#c0392b", cancelled: "#9a6b00" };
+  'use strict';
 
-  const el = (id) => document.getElementById(id);
+  const STATUS_LABEL = { running: 'Em execução', success: 'Concluída', error: 'Erro', cancelled: 'Cancelada' };
+  const STATUS_CAT = { running: 'azul', success: 'verde', error: 'vermelho', cancelled: 'ambar' };
+  const DIAS = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
 
-  const listBody = el("listBody");
-  const btnExecutar = el("btnExecutar");
-  const btnCredenciais = el("btnCredenciais");
-  const btnAtualizar = el("btnAtualizar");
-  const btnCopiar = el("btnCopiar");
-  const btnAbrir = el("btnAbrir");
-  const warning = el("warning");
-  const statusBar = el("statusBar");
-  const logBox = el("logBox");
-  const updateBanner = el("updateBanner");
-  const updateText = el("updateText");
-  const btnBaixarAtualizacao = el("btnBaixarAtualizacao");
-  const btnChecarAtualizacao = el("btnChecarAtualizacao");
+  const ICONS = {
+    back: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>',
+    chevron: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>',
+    play: '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="none"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>',
+    refresh: '<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>',
+    download: '<svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v13"></path><path d="M6 11l6 6 6-6"></path><path d="M4 21h16"></path></svg>',
+    close: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>',
+    inbox: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"></polyline><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path></svg>',
+    list: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>',
+    clock: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg>',
+    key: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"></circle><line x1="10.85" y1="12.15" x2="19" y2="4"></line><line x1="16" y1="7" x2="19" y2="10"></line><line x1="18" y1="5" x2="21" y2="8"></line></svg>',
+    eye: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"></path><circle cx="12" cy="12" r="3"></circle></svg>',
+    eyeOff: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 19c-7 0-11-7-11-7a18.5 18.5 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 7 11 7a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>',
+  };
 
-  const emptyLabel = el("emptyLabel");
-  const detailContent = el("detailContent");
-  const detTitle = el("detTitle");
-  const detStatus = el("detStatus");
-  const reportButtons = el("reportButtons");
-  const detMeta = el("detMeta");
-  const msgBox = el("msgBox");
+  const state = {
+    execucoes: [],
+    screen: 'index',        // 'index' | 'detail'
+    selectedId: null,       // execução aberta na tela de detalhes
+    screenKey: null,        // identifica a tela montada ('index' ou 'detail:<id>')
+    liveId: null,
+    running: false,
+    schedule: null,
+    warnConfig: false,
+    toastTimer: null,
+  };
 
-  const modalOverlay = el("modalOverlay");
-  const modalYesNo = el("modalYesNo");
-  const modalTitle = el("modalTitle");
-  const modalMsg = el("modalMsg");
-  const modalYes = el("modalYes");
-  const modalNo = el("modalNo");
+  // ------------------------------------------------------------- shell
 
-  const modalCredenciais = el("modalCredenciais");
-  const credEmail = el("credEmail");
-  const credSenha = el("credSenha");
-  const credSenhaHint = el("credSenhaHint");
-  const credError = el("credError");
-  const credSalvar = el("credSalvar");
-  const credCancelar = el("credCancelar");
-  const btnToggleSenha = el("btnToggleSenha");
+  const ROOT = document.getElementById('app');
 
-  let execucoes = [];
-  let selectedId = null;
-  let liveExecucaoId = null;
-  let running = false;
-  let statusTimer = null;
+  ROOT.innerHTML = `
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="sidebar-brand">
+          <img class="brand-logo" src="/static/public/banco-pan-logo-crop.png" alt="Banco PAN">
+          <img class="brand-simbolo" src="/static/public/banco-pan-simbolo.png" alt="Banco PAN">
+        </div>
+        <div class="sidebar-product">
+          <div class="sidebar-product-label">Backoffice</div>
+          <div class="sidebar-product-name">Relatórios eLaw</div>
+        </div>
+        <nav class="sidebar-nav">
+          <div class="nav-section-label">Operação</div>
+          <button class="nav-item is-active" data-action="go-index">${ICONS.list}<span>Execuções</span></button>
+          <button class="nav-item" data-action="open-agenda">${ICONS.clock}<span>Agendamento</span></button>
+          <button class="nav-item" data-action="open-credenciais">${ICONS.key}<span>Credenciais</span></button>
+        </nav>
+        <div class="sidebar-footer">Automação eLaw · CPJ</div>
+      </aside>
 
-  fetchJSON("/api/update").then(renderUpdate).catch(() => {
-    warning.textContent = "Não foi possível verificar atualizações. Você ainda pode executar os relatórios.";
-    warning.hidden = false;
-    btnExecutar.disabled = false;
-  });
+      <div class="main">
+        <header class="topbar">
+          <nav class="breadcrumb" id="breadcrumb"></nav>
+          <div class="topbar-status" id="topbarStatus"></div>
+        </header>
+
+        <main class="content">
+          <div class="container">
+            <div class="alert alert-info" id="updateBanner" hidden>
+              <span id="updateText" class="alert-text"></span>
+              <button class="btn btn-neutral btn-small" id="btnBaixarAtualizacao" data-action="baixar-atualizacao">Baixar e atualizar</button>
+              <button class="btn btn-neutral btn-small" data-action="checar-atualizacao">Verificar agora</button>
+            </div>
+            <div class="alert alert-warn" id="warning" hidden></div>
+            <div id="screen"></div>
+          </div>
+        </main>
+      </div>
+    </div>
+    <div id="modalRoot"></div>
+    <div class="toast" id="toast" hidden></div>`;
+
+  const $ = (id) => document.getElementById(id);
+  const modalRoot = $('modalRoot');
+  const toast = $('toast');
 
   // ------------------------------------------------------------- helpers
 
-  function flash(msg, color) {
-    statusBar.textContent = msg;
-    statusBar.style.color = color || "#111";
-    if (statusTimer) clearTimeout(statusTimer);
-    statusTimer = setTimeout(() => { statusBar.textContent = ""; }, 4200);
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[ch]));
+  }
+
+  function pad(n) { return String(n).padStart(2, '0'); }
+
+  function sameId(a, b) {
+    return a != null && b != null && String(a) === String(b);
+  }
+
+  function findExec(id) {
+    return state.execucoes.find((e) => sameId(e.id, id)) || null;
+  }
+
+  function liveStatus(e) {
+    return sameId(e.id, state.liveId) && state.running ? 'running' : e.status;
+  }
+
+  function flash(msg, kind = 'info') {
+    toast.className = `toast toast-${kind}`;
+    toast.textContent = msg;
+    toast.hidden = false;
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => { toast.hidden = true; }, 4200);
   }
 
   function fetchJSON(url, options) {
@@ -74,320 +123,621 @@
     });
   }
 
+  // Assinatura do estado visível. O WebSocket manda mensagens o tempo todo;
+  // só redesenhamos quando algo mudou, senão os nós são recriados entre
+  // mousedown e mouseup e os cliques se perdem.
+  let lastKey = null;
+  function stateKey() {
+    return JSON.stringify([
+      state.screen,
+      state.selectedId,
+      state.liveId,
+      state.running,
+      state.execucoes.map((e) => [e.id, e.status, e.inicio, e.fim, e.usuario, e.erro ? 1 : 0, (e.relatorios || []).length]),
+    ]);
+  }
+
+  // ------------------------------------------------------------- avisos e atualização
+
+  function renderWarning() {
+    const msgs = [];
+    if (state.warnConfig) msgs.push('Credenciais do eLaw não configuradas — clique em "Credenciais" antes de executar.');
+    const box = $('warning');
+    box.hidden = msgs.length === 0;
+    box.innerHTML = msgs.map((m) => `<div>${esc(m)}</div>`).join('');
+  }
+
   function renderUpdate(data) {
-    if (!data.internet_available) {
-      warning.textContent = "Não foi possível verificar atualizações. Você ainda pode executar os relatórios.";
-      warning.hidden = false;
-      btnExecutar.disabled = false;
-      updateBanner.hidden = true;
+    const banner = $('updateBanner');
+    if (!data.internet_available || !data.available) {
+      banner.hidden = true;
       return;
     }
-    warning.hidden = true;
-    btnExecutar.disabled = false;
-    if (!data.available) { updateBanner.hidden = true; return; }
-    updateText.textContent = `A versão ${data.version} está disponível.${data.release_notes ? " " + data.release_notes : ""}`;
-    updateBanner.hidden = false;
+    $('updateText').textContent = `A versão ${data.version} está disponível.${data.release_notes ? ' ' + data.release_notes : ''}`;
+    banner.hidden = false;
   }
 
   function checkUpdate() {
-    return fetchJSON("/api/update/check", { method: "POST" }).then(renderUpdate)
-      .catch((err) => flash(err.message, "#c0392b"));
+    return fetchJSON('/api/update/check', { method: 'POST' }).then(renderUpdate)
+      .catch((err) => flash(err.message, 'error'));
   }
 
-  btnChecarAtualizacao.addEventListener("click", checkUpdate);
-  btnBaixarAtualizacao.addEventListener("click", () => {
-    btnBaixarAtualizacao.disabled = true;
-    btnBaixarAtualizacao.textContent = "Baixando...";
-    fetchJSON("/api/update/download", { method: "POST" })
-      .then(() => fetchJSON("/api/update/install", { method: "POST" }))
-      .then(() => { updateText.textContent = "Instalando atualização…"; })
+  function baixarAtualizacao(btn) {
+    btn.disabled = true;
+    btn.textContent = 'Baixando...';
+    fetchJSON('/api/update/download', { method: 'POST' })
+      .then(() => fetchJSON('/api/update/install', { method: 'POST' }))
+      .then(() => { $('updateText').textContent = 'Instalando atualização…'; })
       .catch((err) => {
-        flash(err.message, "#c0392b");
-        btnBaixarAtualizacao.disabled = false;
-        btnBaixarAtualizacao.textContent = "Baixar e atualizar";
+        flash(err.message, 'error');
+        btn.disabled = false;
+        btn.textContent = 'Baixar e atualizar';
       });
-  });
-
-  function escapeHtml(s) {
-    return s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
   }
 
-  // ------------------------------------------------------------- render
+  // ------------------------------------------------------------- tela: execuções
+
+  function renderTopbar() {
+    const crumb = $('breadcrumb');
+    crumb.innerHTML = state.screen === 'detail' && state.selectedId != null
+      ? `<button class="breadcrumb-link" data-action="go-index">Relatórios</button>
+         <span class="breadcrumb-sep">/</span>
+         <span class="breadcrumb-current">Execução #${esc(state.selectedId)}</span>`
+      : '<span class="breadcrumb-current">Relatórios</span>';
+    $('topbarStatus').innerHTML = state.running ? '<span class="dot dot-azul"></span> Execução em andamento' : '';
+  }
+
+  function renderIndexScreen() {
+    $('screen').innerHTML = `
+      <div class="page-header">
+        <div>
+          <h1>Relatórios</h1>
+          <p class="subtitle">Extração automatizada dos relatórios DADOS DO PROCESSO, ESCRITÓRIO - TAREFAS e PAUTA GERAL.</p>
+        </div>
+        <div class="page-actions">
+          <button class="btn btn-neutral" data-action="open-agenda" title="Configurar agendamento">${ICONS.clock}<span id="btnAgendarText"></span></button>
+          <button class="btn btn-neutral" data-action="open-credenciais">${ICONS.key}<span>Credenciais</span></button>
+          <button class="btn btn-primary" id="btnExecutar" data-action="executar"></button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">Histórico de execuções</h2>
+            <p class="panel-subtitle">Clique em uma execução para ver os detalhes.</p>
+          </div>
+          <button class="btn btn-neutral btn-small" data-action="atualizar">${ICONS.refresh} Atualizar</button>
+        </div>
+        <div class="table">
+          <div class="table-header table-header--exec">
+            <span>Execução</span><span>Início</span><span>Usuário</span><span>Status</span><span></span>
+          </div>
+          <div id="listBody"></div>
+        </div>
+      </div>`;
+    renderList();
+    updateExecutarButton();
+    updateAgendaButton();
+  }
 
   function renderList() {
-    listBody.innerHTML = "";
-    if (execucoes.length === 0) {
-      listBody.innerHTML = '<div class="list-empty">Nenhuma execução ainda.</div>';
+    const body = $('listBody');
+    if (!body) return;
+    if (state.execucoes.length === 0) {
+      body.innerHTML = '<div class="table-empty">Nenhuma execução ainda.</div>';
       return;
     }
-    for (const r of execucoes) {
-      const status = r.id === liveExecucaoId && running ? "running" : r.status;
-      const row = document.createElement("div");
-      row.className = "list-row status-" + status;
-      if (r.id === selectedId) row.classList.add("selected");
-      row.innerHTML = `
-        <div>Execução #${r.id}</div>
-        <div>${r.inicio || "-"}</div>
-        <div>${r.usuario || "-"}</div>
-        <div>${STATUS_LABEL[status] || status}</div>`;
-      row.addEventListener("click", () => selectExecucao(r.id));
-      listBody.appendChild(row);
-    }
+    body.innerHTML = state.execucoes.map((e) => {
+      const s = liveStatus(e);
+      return `
+        <div class="table-row table-row--exec" data-action="select" data-id="${esc(e.id)}">
+          <span class="row-name">Execução #${esc(e.id)}</span>
+          <span class="row-muted">${esc(e.inicio || '-')}</span>
+          <span class="row-muted">${esc(e.usuario || '-')}</span>
+          <span><span class="badge badge-${STATUS_CAT[s] || 'cinza'}">${esc(STATUS_LABEL[s] || s)}</span></span>
+          <span class="row-chevron">${ICONS.chevron}</span>
+        </div>`;
+    }).join('');
+  }
+
+  function updateExecutarButton() {
+    const b = $('btnExecutar');
+    if (!b) return;
+    b.innerHTML = state.running ? 'Cancelar' : `${ICONS.play} Executar agora`;
+    b.classList.toggle('btn-primary', !state.running);
+    b.classList.toggle('btn-neutral', state.running);
+  }
+
+  function updateAgendaButton() {
+    const el = $('btnAgendarText');
+    if (!el) return;
+    const s = state.schedule;
+    el.textContent = s && s.enabled ? `${pad(s.hour || 0)}:${pad(s.minute || 0)}` : 'Agendar';
+  }
+
+  // ------------------------------------------------------------- tela: detalhes
+
+  function renderDetailScreen() {
+    $('screen').innerHTML = `
+      <div class="page-header">
+        <div>
+          <div class="page-title">
+            <h1 id="detTitle"></h1>
+            <span id="detBadge"></span>
+          </div>
+          <p class="subtitle" id="detSub"></p>
+        </div>
+        <div class="page-actions" id="detActions"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header"><h2 class="panel-title">Resumo da execução</h2></div>
+        <div class="panel-body" id="detailInfo"></div>
+      </div>
+
+      <div class="detail-reports" id="detailReports"></div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2 class="panel-title">Logs</h2>
+          <div class="logs-actions">
+            <button class="btn btn-neutral btn-small" data-action="copiar-logs">Copiar</button>
+            <a class="btn btn-neutral btn-small" id="btnAbrir" href="#" download>${ICONS.download} Abrir arquivo</a>
+          </div>
+        </div>
+        <div class="panel-body"><div class="log-box" id="logBox"></div></div>
+      </div>`;
+    renderDetailHead();
+    loadLogs();
+  }
+
+  // Atualiza cabeçalho e resumo sem tocar no log (que é preenchido à parte).
+  function renderDetailHead() {
+    const r = findExec(state.selectedId);
+    if (!r || !$('detTitle')) return;
+    const isLive = sameId(r.id, state.liveId);
+    const status = isLive && state.running ? 'running' : r.status;
+    const cat = STATUS_CAT[status] || 'cinza';
+
+    $('detTitle').textContent = `Execução #${r.id}`;
+    $('detBadge').innerHTML = `<span class="badge badge-${cat}">${esc(STATUS_LABEL[status] || status)}</span>`;
+    $('detSub').textContent = `Iniciada em ${r.inicio || '-'}${r.usuario && r.usuario !== '-' ? ' · Usuário: ' + r.usuario : ''}`;
+
+    $('detActions').innerHTML = `<button class="btn btn-ghost" data-action="go-index">${ICONS.back} Voltar</button>`;
+
+    // Relatórios prontos para baixar ficam logo abaixo do resumo.
+    const relatorios = (r.relatorios || []).map((nome) => `
+      <a class="btn btn-neutral" href="/api/relatorios/${esc(r.id)}/${encodeURIComponent(nome)}" download="${esc(nome)}">${ICONS.download} ${esc(nome)}</a>`).join('');
+    $('detailReports').innerHTML = relatorios;
+
+    const erro = !isLive && status === 'error' && r.erro ? `<div class="msg-box">${esc(r.erro)}</div>` : '';
+    $('detailInfo').innerHTML = `
+      <dl class="info-grid">
+        <div class="info-item"><dt>Início</dt><dd>${esc(r.inicio || '-')}</dd></div>
+        <div class="info-item"><dt>Usuário</dt><dd>${esc(r.usuario || '-')}</dd></div>
+        <div class="info-item"><dt>Concluída em</dt><dd>${esc(r.fim || '-')}</dd></div>
+        <div class="info-item"><dt>Relatórios</dt><dd>${(r.relatorios || []).length}</dd></div>
+      </dl>
+      ${erro}`;
+
+    $('btnAbrir').href = `/api/logs/${r.id}/download`;
   }
 
   function renderLogLines(container, linhas) {
     for (const l of linhas) {
-      const line = document.createElement("div");
-      line.className = "log-line";
-      const levelClass = "log-level-" + (l.lvl || "");
+      const line = document.createElement('div');
+      line.className = 'log-line';
       line.innerHTML = `
-        <span class="log-time">${l.t || ""}</span>
-        <span class="log-level ${levelClass}">${l.lvl || ""}</span>
-        <span class="log-msg">${escapeHtml(l.msg || "")}</span>`;
+        <span class="log-time">${esc(l.t || '')}</span>
+        <span class="log-level log-level-${esc(l.lvl || '')}">${esc(l.lvl || '')}</span>
+        <span class="log-msg">${esc(l.msg || '')}</span>`;
       container.appendChild(line);
     }
   }
 
-  function renderReportButtons(r) {
-    reportButtons.innerHTML = "";
-    if (!r.relatorios.length) {
-      reportButtons.hidden = true;
+  async function loadLogs() {
+    const logBox = $('logBox');
+    if (!logBox) return;
+    logBox.innerHTML = '';
+    const id = state.selectedId;
+    if (sameId(id, state.liveId)) return; // logs ao vivo chegam pelo WebSocket
+
+    let data = null;
+    try { data = await fetchJSON(`/api/logs/${id}`); } catch (e) {}
+    if (!sameId(id, state.selectedId) || !$('logBox')) return; // usuário trocou de tela no meio
+    if (!data || !data.encontrado) {
+      logBox.innerHTML = '<div class="log-line"><span class="log-msg">Log não encontrado para essa execução.</span></div>';
       return;
     }
-    for (const nome of r.relatorios) {
-      const link = document.createElement("a");
-      link.className = "btn btn-small";
-      link.href = `/api/relatorios/${r.id}/${encodeURIComponent(nome)}`;
-      link.download = nome;
-      link.textContent = `📄 ${nome}`;
-      reportButtons.appendChild(link);
-    }
-    reportButtons.hidden = false;
+    renderLogLines(logBox, data.linhas);
+    logBox.scrollTop = logBox.scrollHeight;
   }
 
-  function renderDetail() {
-    const r = execucoes.find((e) => e.id === selectedId);
-    if (!r) {
-      emptyLabel.hidden = false;
-      detailContent.hidden = true;
+  function copiarLogs() {
+    const logBox = $('logBox');
+    if (!logBox) return;
+    const texto = Array.from(logBox.querySelectorAll('.log-line'))
+      .map((line) => line.textContent.replace(/\s+/g, ' ').trim())
+      .join('\n');
+    try {
+      navigator.clipboard.writeText(texto).catch(() => flash('Não foi possível copiar.', 'error'));
+    } catch (e) {
+      flash('Não foi possível copiar.', 'error');
       return;
     }
-    emptyLabel.hidden = true;
-    detailContent.hidden = false;
+    flash('Log copiado para a área de transferência.', 'success');
+  }
 
-    const isLive = r.id === liveExecucaoId;
-    const status = isLive && running ? "running" : r.status;
-    detTitle.textContent = `Execução #${r.id}`;
-    detStatus.textContent = `● ${STATUS_LABEL[status] || status}`;
-    detStatus.style.color = STATUS_COLOR[status] || "#666";
+  // ------------------------------------------------------------- roteamento
 
-    renderReportButtons(r);
-
-    let meta = `Iniciada em ${r.inicio || "-"}`;
-    if (r.usuario && r.usuario !== "-") meta += ` · Usuário: ${r.usuario}`;
-    if (r.fim) meta += ` · Concluída em ${r.fim}`;
-    detMeta.textContent = meta;
-
-    if (!isLive && status === "error" && r.erro) {
-      msgBox.hidden = false;
-      msgBox.textContent = r.erro;
+  // Monta a tela certa. Só reconstrói o DOM quando a tela muda (ou quando
+  // force é verdadeiro); nas demais atualizações mexe só nos trechos vivos.
+  function renderScreen(force = false) {
+    if (state.screen === 'detail' && !findExec(state.selectedId)) {
+      state.screen = 'index';
+      state.selectedId = null;
+    }
+    const key = state.screen === 'detail' ? `detail:${state.selectedId}` : 'index';
+    if (force || key !== state.screenKey) {
+      state.screenKey = key;
+      if (state.screen === 'detail') renderDetailScreen();
+      else renderIndexScreen();
+    } else if (state.screen === 'detail') {
+      renderDetailHead();
     } else {
-      msgBox.hidden = true;
+      renderList();
+      updateExecutarButton();
+      updateAgendaButton();
     }
-
-    btnAbrir.href = `/api/logs/${r.id}/download`;
+    renderTopbar();
+    lastKey = stateKey();
   }
 
-  function selectExecucao(id) {
-    selectedId = id;
-    renderList();
-    renderDetail();
-    logBox.innerHTML = "";
-    if (id === liveExecucaoId) {
-      return; // logs ao vivo já vêm pelo WS
-    }
-    fetchJSON(`/api/logs/${id}`).then((data) => {
-      if (!data.encontrado) {
-        logBox.innerHTML = '<div class="log-line"><span class="log-msg">Log não encontrado para essa execução.</span></div>';
-        return;
-      }
-      renderLogLines(logBox, data.linhas);
-      logBox.scrollTop = logBox.scrollHeight;
-    });
+  function goIndex(push = true) {
+    state.screen = 'index';
+    state.selectedId = null;
+    if (push) history.pushState({}, '', location.pathname);
+    renderScreen(true);
   }
 
-  function refreshExecucoes(selectFirst) {
-    return fetchJSON("/api/execucoes").then((data) => {
-      execucoes = data.execucoes;
-      liveExecucaoId = data.live_execucao_id;
-      running = data.running;
-      warning.hidden = data.config_ok;
-      if (!data.config_ok) {
-        warning.textContent = 'Credenciais do eLaw não configuradas — clique em "Credenciais" antes de executar.';
-      }
-      atualizarBotaoExecutar();
-      if (selectFirst && selectedId === null && execucoes.length > 0) {
-        selectExecucao(execucoes[0].id);
-      } else {
-        renderList();
-        renderDetail();
-      }
-    });
+  function goDetail(id, push = true) {
+    const r = findExec(id);
+    if (!r) return;
+    state.screen = 'detail';
+    state.selectedId = r.id;
+    if (push) history.pushState({ execucao: r.id }, '', `?execucao=${encodeURIComponent(r.id)}`);
+    renderScreen(true);
   }
 
-  function atualizarBotaoExecutar() {
-    btnExecutar.textContent = running ? "Cancelar" : "▶ Executar agora";
-    btnExecutar.classList.toggle("btn-primary", !running);
+  function execucaoDaUrl() {
+    const id = new URLSearchParams(location.search).get('execucao');
+    return id ? findExec(id) : null;
+  }
+
+  window.addEventListener('popstate', () => {
+    const r = execucaoDaUrl();
+    if (r) goDetail(r.id, false);
+    else goIndex(false);
+  });
+
+  // ------------------------------------------------------------- dados
+
+  async function refreshExecucoes() {
+    const data = await fetchJSON('/api/execucoes');
+    state.execucoes = data.execucoes;
+    state.liveId = data.live_execucao_id;
+    state.running = data.running;
+    state.warnConfig = !data.config_ok;
+    renderWarning();
+    renderScreen();
+  }
+
+  function loadSchedule() {
+    return fetchJSON('/api/schedules').then((data) => {
+      const schedules = data.schedules || [];
+      state.schedule = schedules.length > 0 ? schedules[0] : null;
+    }).catch(() => {
+      state.schedule = null;
+    }).finally(updateAgendaButton);
   }
 
   // ------------------------------------------------------------- modais
 
-  function askYesNo(titulo, mensagem) {
-    return new Promise((resolve) => {
-      modalTitle.textContent = titulo;
-      modalMsg.textContent = mensagem;
-      modalYesNo.hidden = false;
-      modalCredenciais.hidden = true;
-      modalOverlay.hidden = false;
-      const cleanup = () => {
-        modalOverlay.hidden = true;
-        modalYes.onclick = null;
-        modalNo.onclick = null;
-      };
-      modalYes.onclick = () => { cleanup(); resolve(true); };
-      modalNo.onclick = () => { cleanup(); resolve(false); };
-    });
+  function openModal(variant, innerHtml) {
+    modalRoot.innerHTML = `
+      <div class="modal-overlay">
+        <div class="modal-box modal-box--${variant}" role="dialog" aria-modal="true">${innerHtml}</div>
+      </div>`;
+    const overlay = modalRoot.querySelector('.modal-overlay');
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
+    return modalRoot.querySelector('.modal-box');
   }
 
   function closeModal() {
-    modalOverlay.hidden = true;
+    modalRoot.innerHTML = '';
   }
 
-  modalOverlay.addEventListener("click", (event) => {
-    if (event.target === modalOverlay) closeModal();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !modalOverlay.hidden) closeModal();
-  });
-
-  function openCredenciaisModal() {
-    credError.textContent = "";
-    credSenha.value = "";
-    fetchJSON("/api/credenciais").then((data) => {
-      credEmail.value = data.email || "";
-      credSenhaHint.textContent = data.tem_senha ? "Deixe em branco para manter a atual" : "Digite a senha";
-      modalYesNo.hidden = true;
-      modalCredenciais.hidden = false;
-      modalOverlay.hidden = false;
+  function askYesNo(titulo, mensagem) {
+    return new Promise((resolve) => {
+      const box = openModal('confirm', `
+        <div class="modal-header"><h2>${esc(titulo)}</h2></div>
+        <div class="modal-body"><p class="modal-plain">${esc(mensagem)}</p></div>
+        <div class="modal-footer">
+          <button class="btn btn-neutral" id="confNao">Não</button>
+          <button class="btn btn-primary" id="confSim">Sim</button>
+        </div>`);
+      box.querySelector('#confSim').onclick = () => { closeModal(); resolve(true); };
+      box.querySelector('#confNao').onclick = () => { closeModal(); resolve(false); };
     });
   }
 
-  credCancelar.onclick = () => closeModal();
-
-  btnToggleSenha.addEventListener("click", (e) => {
-    e.preventDefault();
-    if (credSenha.type === "password") {
-      credSenha.type = "text";
-      btnToggleSenha.textContent = "🔓";
-    } else {
-      credSenha.type = "password";
-      btnToggleSenha.textContent = "👁";
-    }
-  });
-
-  credSalvar.onclick = () => {
-    const email = credEmail.value.trim();
-    const senha = credSenha.value;
-    if (!email) {
-      credError.textContent = "Preencha o e-mail.";
+  async function openCredenciais() {
+    let data;
+    try {
+      data = await fetchJSON('/api/credenciais');
+    } catch (e) {
+      flash(e.message, 'error');
       return;
     }
-    fetchJSON("/api/credenciais", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, senha: senha || null }),
-    })
-      .then(() => {
-        closeModal();
-        flash("Credenciais salvas.", "#0b5cad");
-        refreshExecucoes(false);
-      })
-      .catch((e) => { credError.textContent = e.message; });
-  };
+    const box = openModal('credenciais', `
+      <div class="modal-header">
+        <h2>Credenciais do eLaw</h2>
+        <button class="modal-close" data-action="close-modal" title="Fechar">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-subtle">Usadas pelo robô para fazer login automaticamente no eLaw. Ficam salvas só nesta máquina.</p>
+        <label class="field-label" for="credEmail">E-mail</label>
+        <input type="text" id="credEmail" class="field" value="${esc(data.email || '')}">
+        <label class="field-label" for="credSenha">Senha</label>
+        <div class="password-field">
+          <input type="password" id="credSenha" class="field">
+          <button type="button" class="btn-toggle-password" id="btnToggleSenha" title="Mostrar/ocultar senha">${ICONS.eye}</button>
+        </div>
+        <div class="field-hint">${data.tem_senha ? 'Deixe em branco para manter a atual' : 'Digite a senha'}</div>
+        <div class="field-error" id="credError"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-neutral" data-action="close-modal">Cancelar</button>
+        <button class="btn btn-primary" id="credSalvar">Salvar</button>
+      </div>`);
 
-  btnCredenciais.addEventListener("click", openCredenciaisModal);
+    const credEmail = box.querySelector('#credEmail');
+    const credSenha = box.querySelector('#credSenha');
+    const credError = box.querySelector('#credError');
+    const toggle = box.querySelector('#btnToggleSenha');
+
+    toggle.addEventListener('click', (e) => {
+      e.preventDefault();
+      const mostrar = credSenha.type === 'password';
+      credSenha.type = mostrar ? 'text' : 'password';
+      toggle.innerHTML = mostrar ? ICONS.eyeOff : ICONS.eye;
+    });
+
+    box.querySelector('#credSalvar').onclick = () => {
+      const email = credEmail.value.trim();
+      const senha = credSenha.value;
+      if (!email) {
+        credError.textContent = 'Preencha o e-mail.';
+        return;
+      }
+      fetchJSON('/api/credenciais', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, senha: senha || null }),
+      })
+        .then(() => {
+          closeModal();
+          flash('Credenciais salvas.', 'success');
+          return refreshExecucoes();
+        })
+        .catch((e) => { credError.textContent = e.message; });
+    };
+  }
+
+  function openAgenda() {
+    const s = state.schedule;
+    const hour = s ? (s.hour ?? 8) : 8;
+    const minute = s ? pad(s.minute || 0) : '00';
+    const enabled = s ? !!s.enabled : true;
+    const days = s ? (s.days || []) : [0, 1, 2, 3, 4];
+
+    const horaOpts = Array.from({ length: 24 }, (_, h) =>
+      `<option value="${h}" ${h === hour ? 'selected' : ''}>${pad(h)}:00</option>`).join('');
+    const diasHtml = DIAS.map((nome, i) => `
+      <label class="checkbox-label"><input type="checkbox" class="day-check" value="${i}" ${days.includes(i) ? 'checked' : ''}><span>${nome}</span></label>`).join('');
+
+    const box = openModal('agenda', `
+      <div class="modal-header">
+        <h2>Agendar execução diária</h2>
+        <button class="modal-close" data-action="close-modal" title="Fechar">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-subtle">Defina a hora e os dias em que executar automaticamente.</p>
+        <div class="time-picker">
+          <div>
+            <label class="field-label" for="scheduleHour">Hora</label>
+            <select id="scheduleHour" class="field">${horaOpts}</select>
+          </div>
+          <div>
+            <label class="field-label" for="scheduleMinute">Minuto</label>
+            <input type="number" id="scheduleMinute" class="field" min="0" max="59" value="${minute}">
+          </div>
+        </div>
+        <label class="field-label">Dias da semana</label>
+        <div class="days-picker">${diasHtml}</div>
+        <label class="checkbox-label" style="margin-top: 12px;">
+          <input type="checkbox" id="scheduleEnabled" ${enabled ? 'checked' : ''}>
+          <span>Ativar agendamento</span>
+        </label>
+        <div class="field-error" id="scheduleError"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-neutral" data-action="close-modal">Cancelar</button>
+        <button class="btn btn-primary" id="scheduleSave">Salvar</button>
+      </div>`);
+
+    const scheduleHour = box.querySelector('#scheduleHour');
+    const scheduleMinute = box.querySelector('#scheduleMinute');
+    const scheduleEnabled = box.querySelector('#scheduleEnabled');
+    const scheduleError = box.querySelector('#scheduleError');
+    const dayChecks = box.querySelectorAll('.day-check');
+
+    scheduleMinute.addEventListener('change', () => {
+      let val = parseInt(scheduleMinute.value, 10) || 0;
+      if (val < 0) val = 0;
+      if (val > 59) val = 59;
+      scheduleMinute.value = val;
+    });
+
+    box.querySelector('#scheduleSave').onclick = () => {
+      const h = parseInt(scheduleHour.value, 10);
+      let m = parseInt(scheduleMinute.value, 10) || 0;
+      if (m < 0) m = 0;
+      if (m > 59) m = 59;
+      const selDays = Array.from(dayChecks).filter((c) => c.checked).map((c) => parseInt(c.value, 10));
+
+      scheduleError.textContent = '';
+      if (isNaN(h) || h < 0 || h > 23) {
+        scheduleError.textContent = 'Hora deve estar entre 0 e 23';
+        return;
+      }
+      if (!selDays.length) {
+        scheduleError.textContent = 'Selecione pelo menos um dia';
+        return;
+      }
+
+      const atual = state.schedule;
+      const method = atual ? 'PUT' : 'POST';
+      const url = atual ? `/api/schedules/${atual._id}` : '/api/schedules';
+      fetchJSON(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hour: h, minute: m, days: selDays, enabled: scheduleEnabled.checked }),
+      })
+        .then(() => {
+          closeModal();
+          flash('Agendamento salvo com sucesso.', 'success');
+          return loadSchedule();
+        })
+        .catch((e) => { scheduleError.textContent = e.message; });
+    };
+  }
 
   // ------------------------------------------------------------- ações
 
-  btnExecutar.addEventListener("click", () => {
-    if (running) {
-      askYesNo("Cancelar execução", "Cancelar a execução em andamento? Isso interrompe tudo que estiver rodando agora.")
-        .then((sim) => {
-          if (!sim) return;
-          fetchJSON("/api/cancelar", { method: "POST" })
-            .then(() => flash("Cancelamento solicitado, aguarde a interrupção...", "#9a6b00"))
-            .catch((e) => flash(e.message, "#c0392b"));
-        });
+  async function executar() {
+    if (state.running) {
+      const sim = await askYesNo('Cancelar execução', 'Cancelar a execução em andamento? Isso interrompe tudo que estiver rodando agora.');
+      if (!sim) return;
+      try {
+        await fetchJSON('/api/cancelar', { method: 'POST' });
+        flash('Cancelamento solicitado, aguarde a interrupção...', 'warn');
+      } catch (e) {
+        flash(e.message, 'error');
+      }
       return;
     }
-    fetchJSON("/api/executar", { method: "POST" })
-      .then((data) => {
-        flash("Execução iniciada.", "#0b5cad");
-        liveExecucaoId = data.execucao_id;
-        selectedId = data.execucao_id;
-        logBox.innerHTML = "";
-        refreshExecucoes(false);
-      })
-      .catch((e) => flash(e.message, "#c0392b"));
+    let novoId;
+    try {
+      const data = await fetchJSON('/api/executar', { method: 'POST' });
+      novoId = data.execucao_id;
+    } catch (e) {
+      flash(e.message, 'error');
+      return;
+    }
+    flash('Execução iniciada.', 'success');
+    state.liveId = novoId;
+    state.running = true;
+    // Falha no refresh não desfaz a execução que já foi aceita pelo servidor.
+    try {
+      await refreshExecucoes();
+    } catch (e) {
+      flash(e.message, 'error');
+    }
+    if (findExec(novoId)) goDetail(novoId);
+  }
+
+  // ------------------------------------------------------------- eventos
+
+  document.addEventListener('click', (event) => {
+    const el = event.target.closest('[data-action]');
+    if (!el || el.disabled) return;
+    switch (el.dataset.action) {
+      case 'go-index': goIndex(); break;
+      case 'select': {
+        const r = state.execucoes.find((e) => sameId(e.id, el.dataset.id));
+        if (r) goDetail(r.id);
+        break;
+      }
+      case 'open-agenda': openAgenda(); break;
+      case 'open-credenciais': openCredenciais(); break;
+      case 'executar': executar(); break;
+      case 'atualizar':
+        refreshExecucoes().catch((e) => flash(e.message, 'error'));
+        break;
+      case 'checar-atualizacao': checkUpdate(); break;
+      case 'baixar-atualizacao': baixarAtualizacao(el); break;
+      case 'copiar-logs': copiarLogs(); break;
+      case 'close-modal': closeModal(); break;
+      default: break;
+    }
   });
 
-  btnAtualizar.addEventListener("click", () => refreshExecucoes(false));
-
-  btnCopiar.addEventListener("click", () => {
-    const texto = Array.from(logBox.querySelectorAll(".log-line"))
-      .map((line) => line.textContent.replace(/\s+/g, " ").trim())
-      .join("\n");
-    navigator.clipboard.writeText(texto).catch(() => {});
-    flash("Log copiado para a área de transferência.", "#0b5cad");
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && modalRoot.innerHTML) closeModal();
   });
 
   // ------------------------------------------------------------- websocket
 
   function connectWs() {
-    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = new WebSocket(`${proto}//${location.host}/ws`);
+
+    ws.onopen = () => {
+      // Ao reconectar, o servidor reenvia o buffer ao vivo inteiro: limpa o
+      // log da execução ao vivo para não duplicar linhas.
+      if (state.screen === 'detail' && sameId(state.selectedId, state.liveId)) {
+        const logBox = $('logBox');
+        if (logBox) logBox.innerHTML = '';
+      }
+    };
 
     ws.onmessage = (event) => {
       const data = JSON.parse(event.data);
-      const wasRunning = running;
-      liveExecucaoId = data.live_execucao_id;
-      running = data.running;
+      const wasRunning = state.running;
+      const prevLive = state.liveId;
+      state.liveId = data.live_execucao_id;
+      state.running = data.running;
 
-      if (data.novas_linhas && data.novas_linhas.length && selectedId === liveExecucaoId) {
-        const estavaNoFim = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 4;
-        renderLogLines(logBox, data.novas_linhas);
-        if (estavaNoFim) logBox.scrollTop = logBox.scrollHeight;
+      if (data.novas_linhas && data.novas_linhas.length
+          && state.screen === 'detail' && sameId(state.selectedId, state.liveId)) {
+        const logBox = $('logBox');
+        if (logBox) {
+          const estavaNoFim = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 4;
+          renderLogLines(logBox, data.novas_linhas);
+          if (estavaNoFim) logBox.scrollTop = logBox.scrollHeight;
+        }
       }
 
-      if (liveExecucaoId != null && data.live_downloads) {
-        const r = execucoes.find((e) => e.id === liveExecucaoId);
+      if (state.liveId != null && data.live_downloads) {
+        const r = findExec(state.liveId);
         if (r) {
           const nomes = Object.keys(data.live_downloads);
-          if (nomes.length && nomes.some((n) => !r.relatorios.includes(n))) {
+          if (nomes.length && nomes.some((n) => !(r.relatorios || []).includes(n))) {
             r.relatorios = nomes;
           }
         }
       }
 
-      atualizarBotaoExecutar();
-
-      if (wasRunning && !running) {
-        refreshExecucoes(false).then(() => {
-          if (selectedId === liveExecucaoId) selectExecucao(selectedId);
-        });
-      } else if (selectedId === liveExecucaoId) {
-        renderList();
-        renderDetail();
+      if (wasRunning && !state.running) {
+        // Atualiza botão e topo já, mesmo que o refresh falhe logo em seguida.
+        renderScreen();
+        refreshExecucoes().then(() => {
+          // Recarrega os logs completos só se a execução que terminou estava aberta.
+          if (state.screen === 'detail' && sameId(state.selectedId, prevLive)) renderScreen(true);
+        }).catch(() => {});
+      } else if (stateKey() !== lastKey) {
+        renderScreen();
       }
     };
 
@@ -395,131 +745,23 @@
     ws.onerror = () => ws.close();
   }
 
-  // ------------------------------------------------------------- Agendamento Único
-
-  const btnConfigurarAgenda = el("btnConfigurarAgenda");
-  const modalAgenda = el("modalAgenda");
-  const scheduleHour = el("scheduleHour");
-  const scheduleMinute = el("scheduleMinute");
-  const dayChecks = document.querySelectorAll(".day-check");
-  const scheduleEnabled = el("scheduleEnabled");
-  const scheduleError = el("scheduleError");
-  const scheduleSave = el("scheduleSave");
-  const scheduleCancel = el("scheduleCancel");
-
-  // Validar minuto (0-59)
-  scheduleMinute.addEventListener("change", () => {
-    let val = parseInt(scheduleMinute.value) || 0;
-    if (val < 0) val = 0;
-    if (val > 59) val = 59;
-    scheduleMinute.value = val;
-  });
-
-  let currentSchedule = null;
-
-  // Preencher seletor de horas
-  for (let h = 0; h < 24; h++) {
-    const opt = document.createElement("option");
-    opt.value = h;
-    opt.textContent = `${String(h).padStart(2, "0")}:00`;
-    scheduleHour.appendChild(opt);
-  }
-
-  function openScheduleModal() {
-    scheduleError.textContent = "";
-    dayChecks.forEach(c => c.checked = false);
-
-    if (currentSchedule) {
-      scheduleHour.value = currentSchedule.hour || 8;
-      scheduleMinute.value = String(currentSchedule.minute || 0).padStart(2, "0");
-      (currentSchedule.days || []).forEach(d => {
-        const check = document.querySelector(`.day-check[value="${d}"]`);
-        if (check) check.checked = true;
-      });
-      scheduleEnabled.checked = currentSchedule.enabled || false;
-    } else {
-      scheduleHour.value = 8;
-      scheduleMinute.value = "00";
-      scheduleEnabled.checked = true;
-      // Pré-selecionar seg-sex
-      document.querySelectorAll(".day-check").forEach((c, i) => {
-        if (i < 5) c.checked = true;
-      });
-    }
-
-    modalYesNo.hidden = true;
-    modalAgenda.hidden = false;
-    modalOverlay.hidden = false;
-  }
-
-  function closeScheduleModal() {
-    modalOverlay.hidden = true;
-    modalAgenda.hidden = true;
-  }
-
-  function loadSchedule() {
-    return fetchJSON("/api/schedules").then((data) => {
-      const schedules = data.schedules || [];
-      currentSchedule = schedules.length > 0 ? schedules[0] : null;
-      updateScheduleButton();
-    }).catch(() => {
-      currentSchedule = null;
-      updateScheduleButton();
-    });
-  }
-
-  function updateScheduleButton() {
-    if (currentSchedule && currentSchedule.enabled) {
-      const hora = `${String(currentSchedule.hour || 0).padStart(2, "0")}:${String(currentSchedule.minute || 0).padStart(2, "0")}`;
-      btnConfigurarAgenda.textContent = `⏰ ${hora}`;
-    } else {
-      btnConfigurarAgenda.textContent = "⏰ Agendar";
-    }
-  }
-
-  scheduleSave.onclick = () => {
-    const hour = parseInt(scheduleHour.value);
-    let minute = parseInt(scheduleMinute.value) || 0;
-    if (minute < 0) minute = 0;
-    if (minute > 59) minute = 59;
-
-    const days = Array.from(dayChecks).filter(c => c.checked).map(c => parseInt(c.value));
-    const enabled = scheduleEnabled.checked;
-
-    scheduleError.textContent = "";
-
-    if (isNaN(hour) || hour < 0 || hour > 23) {
-      scheduleError.textContent = "Hora deve estar entre 0 e 23";
-      return;
-    }
-
-    if (!days.length) {
-      scheduleError.textContent = "Selecione pelo menos um dia";
-      return;
-    }
-
-    const method = currentSchedule ? "PUT" : "POST";
-    const url = currentSchedule ? `/api/schedules/${currentSchedule._id}` : "/api/schedules";
-
-    fetchJSON(url, {
-      method,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ hour, minute, days, enabled }),
-    })
-      .then(() => {
-        closeScheduleModal();
-        flash("Agendamento salvo com sucesso", "#0b5cad");
-        loadSchedule();
-      })
-      .catch((e) => { scheduleError.textContent = e.message; });
-  };
-
-  scheduleCancel.onclick = closeScheduleModal;
-  btnConfigurarAgenda.addEventListener("click", openScheduleModal);
-
   // ------------------------------------------------------------- boot
 
-  refreshExecucoes(true);
-  loadSchedule();
-  connectWs();
+  async function boot() {
+    renderScreen(true);
+    // Falha ao verificar atualizações não é mostrada ao usuário.
+    fetchJSON('/api/update').then(renderUpdate).catch(() => {});
+    loadSchedule();
+    connectWs();
+    try {
+      await refreshExecucoes();
+    } catch (e) {
+      flash(e.message, 'error');
+    }
+    // Abre a tela de detalhes se a URL trouxer ?execucao=<id> (ex.: ao recarregar).
+    const r = execucaoDaUrl();
+    if (r) goDetail(r.id, false);
+  }
+
+  boot();
 })();

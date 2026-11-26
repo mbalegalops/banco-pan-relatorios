@@ -1,144 +1,17 @@
 <!DOCTYPE html>
-<html lang="pt-br">
+<html lang="pt-BR">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Relatórios · Pan</title>
+<title>Relatórios · Banco PAN</title>
+<link rel="icon" href="/static/public/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" sizes="512x512" href="/static/public/favicon-512.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div class="page">
-  <div class="header">
-    <div class="titlebox">
-      <div class="title">Relatórios</div>
-      <div class="subtitle">Extração automatizada de relatórios DADOS DO PROCESSO, ESCRITÓRIO - TAREFAS e PAUTA GERAL</div>
-    </div>
-    <div class="actions">
-      <button class="btn" id="btnConfigurarAgenda" title="Configurar agendamento">⏰ Agendar</button>
-      <button class="btn" id="btnCredenciais">Credenciais</button>
-      <button class="btn btn-primary" id="btnExecutar">▶ Executar agora</button>
-    </div>
-  </div>
-
-  <div class="update-banner" id="updateBanner" hidden>
-    <span id="updateText"></span>
-    <button class="btn btn-small" id="btnBaixarAtualizacao">Baixar e atualizar</button>
-    <button class="btn btn-small" id="btnChecarAtualizacao">Verificar agora</button>
-  </div>
-
-  <div class="warning" id="warning" hidden></div>
-
-  <div class="columns">
-    <div class="col">
-      <div class="col-header">
-        <span class="col-title">Execuções</span>
-        <button class="btn btn-small" id="btnAtualizar">⟳ Atualizar</button>
-      </div>
-      <div class="list-box">
-        <div class="list-head">
-          <div>Execução</div>
-          <div>Início</div>
-          <div>Usuário</div>
-          <div>Status</div>
-        </div>
-        <div class="list-body" id="listBody"></div>
-      </div>
-    </div>
-
-    <div class="col">
-      <div class="empty-label" id="emptyLabel">Nenhuma execução selecionada. Clique em "Executar agora" para começar.</div>
-      <div class="detail-content" id="detailContent" hidden>
-        <div class="detail-title-row">
-          <span class="detail-title" id="detTitle">Nenhuma execução selecionada</span>
-          <span class="detail-status" id="detStatus"></span>
-        </div>
-        <div class="report-buttons" id="reportButtons" hidden></div>
-        <div class="detail-meta" id="detMeta"></div>
-        <div class="msg-box" id="msgBox" hidden></div>
-
-        <div class="logs-header">
-          <span class="logs-title">Logs</span>
-          <div class="logs-actions">
-            <button class="btn btn-small" id="btnCopiar">Copiar</button>
-            <a class="btn btn-small" id="btnAbrir" href="#" download>Abrir arquivo</a>
-          </div>
-        </div>
-        <div class="log-box" id="logBox"></div>
-      </div>
-    </div>
-  </div>
-
-  <div class="status-bar" id="statusBar"></div>
-</div>
-
-<div class="modal-overlay" id="modalOverlay" hidden>
-  <div class="modal" id="modalYesNo">
-    <div class="modal-title" id="modalTitle"></div>
-    <div class="modal-msg" id="modalMsg"></div>
-    <div class="modal-buttons">
-      <button class="btn" id="modalNo">Não</button>
-      <button class="btn btn-primary" id="modalYes">Sim</button>
-    </div>
-  </div>
-
-  <div class="modal modal-credenciais" id="modalCredenciais" hidden>
-    <div class="modal-title">Credenciais do eLaw</div>
-    <div class="modal-msg">Usadas pelo robô para fazer login automaticamente no eLaw. Ficam salvas só nesta máquina.</div>
-    <label>E-mail</label>
-    <input type="text" id="credEmail">
-    <label>Senha</label>
-    <div class="password-field">
-      <input type="password" id="credSenha">
-      <button type="button" class="btn-toggle-password" id="btnToggleSenha" title="Mostrar/ocultar senha">👁</button>
-    </div>
-    <div class="field-hint" id="credSenhaHint"></div>
-    <div class="modal-error" id="credError"></div>
-    <div class="modal-buttons">
-      <button class="btn" id="credCancelar">Cancelar</button>
-      <button class="btn btn-primary" id="credSalvar">Salvar</button>
-    </div>
-  </div>
-
-  <div class="modal modal-agenda" id="modalAgenda" hidden>
-    <div class="modal-title">Agendar Execução Diária</div>
-    <div class="modal-msg">Defina a hora e os dias em que executar automaticamente</div>
-
-    <div class="time-picker">
-      <div class="time-field">
-        <label>Hora</label>
-        <select id="scheduleHour">
-          <option value="">-- Hora --</option>
-        </select>
-      </div>
-      <div class="time-field">
-        <label>Minuto</label>
-        <input type="number" id="scheduleMinute" min="0" max="59" value="0">
-      </div>
-    </div>
-
-    <label style="margin-top: 10px; display: block;">Dias da Semana</label>
-    <div class="days-picker">
-      <label><input type="checkbox" class="day-check" value="0"> Segunda</label>
-      <label><input type="checkbox" class="day-check" value="1"> Terça</label>
-      <label><input type="checkbox" class="day-check" value="2"> Quarta</label>
-      <label><input type="checkbox" class="day-check" value="3"> Quinta</label>
-      <label><input type="checkbox" class="day-check" value="4"> Sexta</label>
-      <label><input type="checkbox" class="day-check" value="5"> Sábado</label>
-      <label><input type="checkbox" class="day-check" value="6"> Domingo</label>
-    </div>
-
-    <label style="margin-top: 10px;">
-      <input type="checkbox" id="scheduleEnabled"> Ativar agendamento
-    </label>
-
-    <div class="modal-error" id="scheduleError"></div>
-    <div class="modal-buttons">
-      <button class="btn" id="scheduleCancel">Cancelar</button>
-      <button class="btn btn-primary" id="scheduleSave">Salvar</button>
-    </div>
-  </div>
-</div>
-
+<div id="app"></div>
 <script src="/static/app.js"></script>
 </body>
 </html>
